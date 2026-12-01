@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 .env
+certs/
 
 # Everything the code writes at runtime: the live log, scenario runs, replay results.
 # logs/*.jsonl alone missed logs/replay/, so ignore the whole folder and keep only the placeholder.
@@ -21,6 +22,8 @@ htmlcov/
 .vscode/
 .idea/
 .claude/settings.local.json
+# Assistant config files stay local. AI use is disclosed in AI-DISCLOSURE.md.
+CLAUDE.md
 Thumbs.db
 desktop.ini
 .DS_Store
