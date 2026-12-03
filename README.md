@@ -2,7 +2,7 @@
 
 Team A, Intelligent Factory capstone (FIU). Receives process-telemetry alerts, correlates them into incidents, selects an action tier from YAML policy, acts on a simulated FactorySimPy production line, and writes tamper-evident JSON Lines logs.
 
-Team: Aykhan Mammadli (lead), Joshua Aranzazu and Aaron Jeloni Moseley. Who owns and built what is in `CONTRIBUTIONS.md`.
+Team: Aykhan Mammadli (lead), Joshua Aranzazu and Aaron Jeloni Moseley. Juan Carlos Perez Ojea was on the roster and inactive from October. Who owns and built what is in `CONTRIBUTIONS.md`.
 
 ## Setup
 
@@ -43,7 +43,7 @@ Run one injected attack end to end (inject, detect, correlate, decide, act, veri
 
     python -m sim.scenario <attack> [single|parallel]
 
-Supported attacks (5 of 8 core ATT&CK for ICS techniques, all 4 tiers 0-3 active across 7 policy rules):
+Supported attacks (5 of 8 core ATT&CK for ICS techniques, all 4 tiers 0-3 active across 7 policy rules plus 2 composite rules):
 
 - `drift` (`T0836`, Tier 1 -> Tier 2 isolate)
 - `skip_step` (`T0889`, Tier 3 controlled drain-to-idle safe state with operator confirmation + live recovery probe)

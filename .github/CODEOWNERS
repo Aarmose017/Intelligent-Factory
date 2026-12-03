@@ -1,3 +1,4 @@
 # Require review on policy table and policy validation logic so no single edit can silently change tiers.
-/policy/ @mamedli011 @Aarmose017
-/engine/policy.py @mamedli011 @Aarmose017
+# Joshua owns the policy. The whole team worked on it, so all three are listed.
+/policy/ @j-zazu32 @mamedli011 @Aarmose017
+/engine/policy.py @j-zazu32 @mamedli011 @Aarmose017

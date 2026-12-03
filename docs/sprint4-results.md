@@ -4,6 +4,8 @@ Owner: Aykhan. Produced by `python -m sim.replay`. Every number below comes stra
 
 ## Evaluation assumptions
 
+These are our team's modelling assumptions, not values taken from a real plant.
+
 - **Time unit:** 1 simulation tick = 1 second. Because discrete-event ratios are unit-invariant, cycle multiples are reported alongside seconds (1 item cycle = 0.8 s on the single line, 0.5 s on the parallel line).
 - **Harm proxy (3-tier output):** Sink output is split into `good_items` (processed within the 0.9 to 1.3 s band), `degraded_items` (processed out of spec during drift or oscillation), and `bad_items` (bypassed processing during skip-a-step). Physical wear and human safety functions (`T0879`, `T0880`) are not modelled in FactorySimPy.
 - **Safe state:** Controlled drain-to-idle (stop the Source and let work-in-progress reach the Sink).
