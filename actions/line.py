@@ -15,17 +15,20 @@ class LineControl:
         self.baseline = {**{k: m.processing_delay for k, m in self.machines.items()},
                          **{k: s.inter_arrival_time for k, s in self.sources.items()}}
         self.held = {}
+        self._released = {}
         self.stopped_at = None
+        self.last_deviation_at = -1.0
 
     def isolate(self, machine_id):
         """Tier 2. Claim every worker slot, so the machine finishes what it holds and takes nothing new.
-        Returns an event that fires once it has stopped."""
+        Returns an event that fires once it has stopped (or immediately if safe_state lifts isolation)."""
         if self.stopped_at is not None:
             return self.env.timeout(0)  # safe state already stops the line, and holding a machine blocks its drain
         if machine_id not in self.held:
             worker = self.machines[machine_id].worker_thread
             self.held[machine_id] = [worker.request() for _ in range(worker.capacity)]
-        return self.env.all_of(self.held[machine_id])
+            self._released[machine_id] = self.env.event()
+        return self.env.all_of(self.held[machine_id]) | self._released[machine_id]
 
     def safe_state(self):
         """Tier 3. Stop new items and let everything already on the line reach the Sink. Lifts any isolation,
@@ -37,6 +40,8 @@ class LineControl:
 
     def drained(self):
         """True once every generated item has reached a Sink or been discarded."""
+        if self.stopped_at is None:
+            return False
         # One item can still be on its way out of the Source when it is stopped.
         if self.env.now - self.stopped_at < max(self.baseline[k] for k in self.sources):
             return False
@@ -52,17 +57,30 @@ class LineControl:
     def restore_baseline(self):
         # While in safe state the stopped Source is ours, so it is not touched here. Resetting it is what let
         # one incident's recovery restart the line under another incident's safe state.
+        # Record when a real deviation is wiped so another overlapping incident's baseline check still sees it.
         for k, m in self.machines.items():
-            m.processing_delay = self.baseline[k]
+            if m.processing_delay != self.baseline[k]:
+                self.last_deviation_at = self.env.now
+                m.processing_delay = self.baseline[k]
         if self.stopped_at is None:
             for k, s in self.sources.items():
-                s.inter_arrival_time = self.baseline[k]
+                if s.inter_arrival_time != self.baseline[k]:
+                    self.last_deviation_at = self.env.now
+                    s.inter_arrival_time = self.baseline[k]
 
     def at_baseline(self):
-        """Return-to-normal precondition: every setting we can see is back where it started. Our own stop of
-        the Source does not count as a change."""
+        """Return-to-normal precondition: every setting we can see is back where it started, and on a
+        drained line no machine still has external worker slots held (e.g. an active T0816 shutdown).
+        Our own stop of the Source does not count as a change."""
         sources = self.stopped_at is None
-        return self._settings(sources) == {k: self.baseline[k] for k in self._settings(sources)}
+        if self._settings(sources) != {k: self.baseline[k] for k in self._settings(sources)}:
+            return False
+        if self.stopped_at is not None:
+            # While the line is stopped, a machine with externally held worker slots (e.g. active T0816)
+            # is not back at baseline yet.
+            if any(len(m.worker_thread.users) > 0 for k, m in self.machines.items() if k not in self.held):
+                return False
+        return True
 
     def resume(self):
         """Undo isolate and safe state."""
@@ -81,3 +99,7 @@ class LineControl:
                 r.cancel()  # a request still queued has to be withdrawn, release() alone leaves it waiting
                 self.machines[machine_id].worker_thread.release(r)
         self.held.clear()
+        for ev in self._released.values():
+            if not ev.triggered:
+                ev.succeed()
+        self._released.clear()

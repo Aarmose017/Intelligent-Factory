@@ -4,16 +4,28 @@ import time
 
 from engine import log
 from engine.incidents import Incidents, move
-from engine.policy import pick_tier
+from engine.policy import _number, load_composite_rules, pick_composite, pick_tier
 
 ACTIONS = {None: "no_rule", 0: "log_only", 1: "alert_operator", 2: "isolate", 3: "safe_state"}
 
 
 class Responder:
-    def __init__(self, rules, settings, env=None, control=None):
+    def __init__(self, rules, settings, env=None, control=None, policy_sha256=None, store=None,
+                 composite_rules=None, max_history=None):
         self.rules, self.s, self.env, self.control = rules, settings, env, control
-        self.incidents = Incidents(settings["correlation_window"], line=control is not None)
-        self.disruptive = []  # times of tier 2 and 3 actions, for the rate limit
+        self.policy_sha256 = policy_sha256
+        self.store = store
+        self.composite_rules = load_composite_rules() if composite_rules is None else list(composite_rules)
+        initial = store.load_incidents() if store is not None else None
+        on_save = store.save_incident if store is not None else None
+        self.incidents = Incidents(settings["correlation_window"], line=control is not None,
+                                   initial=initial, on_save=on_save, max_history=max_history)
+        # Per-tier disruptive timestamps so a Tier 2 flood can never starve Tier 3 emergency safe state;
+        # reloaded from SQLite when store is attached so restarts cannot reset the rate-limit budget.
+        self.disruptive = {
+            2: store.load_disruptive(2) if store is not None else [],
+            3: store.load_disruptive(3) if store is not None else [],
+        }
 
     def handle(self, alert, now, received_at=None, clock=None):
         """`now` is in seconds on whatever clock drives correlation (simulation time, or a monotonic clock live).
@@ -21,6 +33,8 @@ class Responder:
         line keeps received_at and decision_ms. The simulation leaves them out and logs its own time."""
         def write(rule, **extra):
             ms = None if clock is None else (time.perf_counter() - clock) * 1000
+            if self.policy_sha256:
+                extra.setdefault("policy_sha256", self.policy_sha256)
             log.write(alert, rule, now if received_at is None else received_at, ms, t=now, **extra)
 
         if not isinstance(alert, dict):
@@ -28,12 +42,26 @@ class Responder:
             return None
         inc, new = self.incidents.correlate(alert, now)
         rule = pick_tier(alert, self.rules)
-        tier, why = (rule["tier"] if rule else None), None
+        tier, why = rule["tier"] if rule else None, None
+        if rule is None and _number(alert.get("confidence")):
+            # A readable alert with no rule gets unmatched_tier, capped at the lowest tier
+            # configured for its class so lower confidence never outranks a Tier 0 rule.
+            unmatched = self.s.get("unmatched_tier")
+            if unmatched is not None:
+                class_tiers = [r["tier"] for r in self.rules if r["incident_class"] == alert.get("incident_class")]
+                tier = min(unmatched, min(class_tiers)) if class_tiers else unmatched
+            why = "no_rule_matched"
+        comp = pick_composite(inc, alert, self.incidents.all, self.composite_rules,
+                              self.s["correlation_window"], now)
+        if comp is not None and (tier is None or comp["tier"] > tier):
+            rule, tier, why = comp, comp["tier"], comp["name"]
         if tier is not None and tier >= 2:
             limit = self.s["rate_limit"]
+            recent = [t for t in self.disruptive[tier] if now - t < limit["per_seconds"]]
+            self.disruptive[tier] = recent
             if self.control and tier == 2 and inc["subsystem"] not in self.control.machines:
                 tier, why = 1, "unknown_subsystem"  # the alert names something we cannot isolate
-            elif len([t for t in self.disruptive if now - t < limit["per_seconds"]]) >= limit["max_actions"]:
+            elif len(recent) >= limit["max_actions"]:
                 tier, why = 1, "rate_limited"
         # Suppression: an incident only gets another action when an alert asks for a higher tier than it has,
         # and never once it is resolved. Alerts landing just after recovery are stale readings.
@@ -42,9 +70,13 @@ class Responder:
             write(rule, event="suppressed", reason=why, incident_id=inc["id"], tier=tier)
             return inc
         if tier is not None and tier >= 2:
-            self.disruptive.append(now)
+            self.disruptive[tier].append(now)
+            if self.store is not None:
+                self.store.record_disruptive(tier, now, keep_after=now - self.s["rate_limit"]["per_seconds"])
         inc["tier"], inc["technique"] = tier, rule["technique"] if rule else None
         inc["actions"].append(ACTIONS[tier])
+        if self.store is not None:
+            self.store.save_incident(inc)
         write(rule, event="decision", action=ACTIONS[tier], reason=why, escalated=not new,
               incident_id=inc["id"], tier=tier)
         if self.control and tier in (2, 3):
@@ -70,6 +102,7 @@ class Responder:
         yield self.env.timeout(self.s["operator_delay"])  # the operator looks at the cause before any restart
         while inc["tier"] == tier:
             self.control.restore_baseline()
+            window_start = self.env.now
             yield self.env.timeout(self.s["correlation_window"])
             if inc["tier"] != tier:
                 return  # escalated meanwhile, the newer action owns recovery now
@@ -77,14 +110,59 @@ class Responder:
             # active would have changed them again. One slower than that gets through and shows up again as
             # a new incident after the window.
             if self.control.at_baseline():
-                # The line restarts with the last incident that needed it stopped, not before.
-                if not any(i is not inc and i["state"] != "resolved" and (i["tier"] or 0) >= 2
-                           for i in self.incidents.all):
+                if self.control.last_deviation_at > window_start:
+                    self._event(inc, "precondition_failed")
+                    continue
+                if tier == 3 and self.control.stopped_at is not None:
+                    # Wait for any still-open Tier 2+ incident (isolating, confirming or draining), any
+                    # Tier 2 incident, or any lower-id Tier 3 incident so overlapping recoveries stay
+                    # deadlock-free and never resume under an active containment or drain.
+                    while (inc["tier"] == tier and self.control.stopped_at is not None
+                           and any(i is not inc and i["state"] != "resolved" and (i["tier"] or 0) >= 2
+                                   and (i["state"] == "open" or i["tier"] == 2 or i["id"] < inc["id"])
+                                   for i in self.incidents.all)):
+                        yield self.env.timeout(self.s["check_period"])
+                    if inc["tier"] != tier:
+                        return
+                    if not self.control.at_baseline() or self.control.last_deviation_at > window_start:
+                        self._event(inc, "precondition_failed")
+                        continue
+                    # A stopped line hides flow/routing attacks like skip_step, so run a short live
+                    # probe before resolving; any new alert or drift re-stops the line immediately.
+                    if self.control.stopped_at is not None and not (yield from self._probe(inc, tier)):
+                        if inc["tier"] != tier:
+                            return
+                        continue
+                elif not any(i is not inc and i["state"] != "resolved" and (i["tier"] or 0) >= 2
+                             for i in self.incidents.all):
                     self.control.resume()
                 move(inc, "resolved", self.env.now)
                 self._event(inc, "resolved")
                 return
             self._event(inc, "precondition_failed")
+
+    def _probe(self, inc, tier):
+        watched = {i["id"]: i["alerts"] for i in self.incidents.all
+                   if i["state"] != "resolved" and (i["tier"] or 0) == 3}
+        self.control.resume()
+        probe_s = self.s.get("probe_window", self.s["correlation_window"])
+        period = self.s["check_period"]
+        elapsed = 0.0
+        while elapsed < probe_s:
+            step = min(period, probe_s - elapsed)
+            yield self.env.timeout(step)
+            elapsed += step
+            if inc["tier"] != tier:
+                return False
+            retriggered = any(i["alerts"] > watched[i["id"]] for i in self.incidents.all
+                              if i["id"] in watched and i["state"] != "resolved")
+            if retriggered or not self.control.at_baseline():
+                self._event(inc, "precondition_failed")
+                self.control.safe_state()
+                while not self.control.drained():
+                    yield self.env.timeout(period)
+                return False
+        return True
 
     def _contain(self, inc):
         if inc["state"] == "open":
