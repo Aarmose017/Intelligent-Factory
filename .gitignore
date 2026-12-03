@@ -27,3 +27,6 @@ CLAUDE.md
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Built by poster/make_poster.py; the committed PDF is the submitted poster.
+poster/poster.html

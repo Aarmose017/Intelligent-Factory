@@ -2,6 +2,8 @@
 
 Team A, Intelligent Factory capstone (FIU). Receives process-telemetry alerts, correlates them into incidents, selects an action tier from YAML policy, acts on a simulated FactorySimPy production line, and writes tamper-evident JSON Lines logs.
 
+Team: Aykhan Mammadli (lead), Joshua Aranzazu and Aaron Jeloni Moseley. Who owns and built what is in `CONTRIBUTIONS.md`.
+
 ## Setup
 
     python -m venv .venv
@@ -105,6 +107,12 @@ Stop and remove containers and ephemeral cert volumes:
 
     docker compose down -v
 
+## Poster
+
+The submitted showcase poster is `poster/TeamA_IntelligentFactory_Poster_36x48.pdf`. Its chart numbers are read from the replay results. To rebuild it, run the replay first, then:
+
+    python poster/make_poster.py logs/replay/results.json   # writes poster/poster.html, print it to PDF in Chrome
+
 ## Test
 
     pytest -q
@@ -124,6 +132,8 @@ Stop and remove containers and ephemeral cert volumes:
     docs/               definitions, threat analysis, environment notes, evaluation results
     response-layer-threats.md  response-layer threat model and implemented controls
     AI-DISCLOSURE.md    team AI tool usage and verification disclosure
+    CONTRIBUTIONS.md    roles, sprint cards, and who implemented what
+    poster/             submitted showcase poster (PDF) and the script and template that build it
     logs/               JSON Lines output and SQLite state.db (not committed)
     Dockerfile          hardened non-root Python 3.14 image
     docker-compose.yml  multi-service mTLS deployment with isolated per-service cert volumes
