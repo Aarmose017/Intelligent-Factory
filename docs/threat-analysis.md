@@ -337,8 +337,7 @@ damaged.
 
 **Unsure:** how long a gap has to last to count as loss instead of denial. It
 should be some number of cycle times. On our line an item enters every 0.8 time
-units, and the proposal still to be agreed with the product owner is one time unit
-as one second. A threshold of 10 to 30 seconds is a starting point, but that number
+units, and our assumption is one time unit as one second (`docs/definitions.md`). A threshold of 10 to 30 seconds is a starting point, but that number
 is a guess.
 
 ### T0813 Denial of Control
@@ -499,7 +498,7 @@ T0816 and T1692.002), so coverage is counted straight from the file: 5 of the
 | T0826 | Sink count stops | none yet |
 | T0880, T0879 | not modelled | n/a |
 
-Questions for Joshua and Team B:
+Open questions for future work:
 
 1. `sensor_drift` is used for a cycle time change in the sample alert, but a cycle
    time change is a parameter change (T0836), not a drifting sensor. Should the

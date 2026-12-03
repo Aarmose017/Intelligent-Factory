@@ -25,7 +25,7 @@ regression test in `tests/test_advanced.py`.
 
 ## How we checked AI output
 
-- Every AI change was read by a team member and passed the test suite before it was merged.
+- Every AI change was read by the person who committed it and passed the test suite before it was merged.
   The suite runs on every push and pull request in GitHub Actions.
 - Results numbers come from re-running the replay on fixed seeds (`python -m sim.replay`),
   not from anything an AI tool wrote. Runs that give different numbers are not used.

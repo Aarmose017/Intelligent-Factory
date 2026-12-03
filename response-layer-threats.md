@@ -1,5 +1,7 @@
 # Response Layer Threats
 
+Team work. Aaron, Joshua and Aykhan all contributed to this page.
+
 The response layer receives alerts from the detector, applies a policy rule, and picks an action tier. Anyone who can interfere with it can defeat the whole slice without touching the factory. This page covers four ways that could happen, what the weakness is, and the controls implemented for each.
 
 ---
@@ -84,3 +86,7 @@ Separately, the log records fields taken from incoming alerts. If those are writ
 | Kill the process | Line unprotected or stopped | Decide fail-open vs fail-closed, add supervisor and heartbeat |
 | False alerts | Denial of service via our own defence | Authenticated alerts, replay and rate checks |
 | Log tampering | Evidence erased or forged | Hash-chained entries, off-machine copy |
+
+## Known limits
+
+- In the Docker demo the receiver container holds both shared keys (`ALERT_KEY` and `OPERATOR_KEY`) and the detector and operator certificates, and the operator tool runs inside that container. The keys are separate, so a detector key cannot approve tier 3, but someone who takes over the receiver container has both. This is a demo shortcut. A real deployment would run the operator tool on the operator's own machine with its own certificate, and check approvals with a signature the receiver can verify but not create.

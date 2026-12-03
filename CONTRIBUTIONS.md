@@ -10,7 +10,7 @@ shows one author for most commits. It does not show who else was in the room. Th
 sprint cards below are the record of who worked on what.
 
 The final hardening work in PR #6 was implemented by Aykhan. It is listed separately
-at the end, with the owner of each area as its reviewer.
+at the end, grouped by the owner of each area.
 
 ## Roles and areas
 
@@ -60,13 +60,13 @@ Owner is the person whose area the card is in.
 
 ## Final hardening (PR #6), implemented by Aykhan
 
-**Engine and policy.** Joshua's area, Joshua reviews.
+**Engine and policy.** Joshua's area.
 
 - SQLite state store (`engine/store.py`). Seen alert ids, incidents, rate-limit history and pending tier 3 approvals survive a restart.
 - Composite rules `spoof_with_drift` and `sustained_slow_drift` (`policy/policy.yaml`, `engine/policy.py`).
 - Tier 3 waits for an operator decision in the responder (`engine/respond.py`, `engine/schema.py`).
 
-**Receiver and actions.** Aaron's area, Aaron reviews.
+**Receiver and actions.** Aaron's area.
 
 - Mutual TLS (`engine/tls.py`, `scripts/gen_certs.py`) with separate alert, operator and viewer keys.
 - Tier 3 approval routes in `receiver/main.py` and the operator tool `scripts/operator_cli.py`. Approvals expire and reopen.

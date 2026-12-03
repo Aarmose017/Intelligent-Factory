@@ -1,6 +1,6 @@
 # Shared definitions
 
-Owner: Joshua. First draft by Aykhan, for Joshua to review. One or two lines each.
+Owner: Joshua. Drafted by Aykhan. An in-depth review is planned as future work. One or two lines each.
 
 These have to match the code, the alert schema (`schema/sample_alert.json`), the
 policy file, the threat analysis and the environment notes. If one of those
@@ -104,7 +104,7 @@ in our labeled set: no attack was running, the incident class is wrong, or it ca
 outside the attack plus one correlation window. Its stoppage and downtime count
 toward the cost of wrong responses.
 
-**Time unit.** One simulation tick equals one second. On our single line (Team B's
+**Time unit.** Our assumption: one simulation tick equals one second. On our single line (Team B's
 topology) an item enters every 0.8 s and takes 1.1 s on one of 4 workers (about
 75 items a minute); on the parallel line an item enters every 0.5 s. Because
 discrete-event ratios are unit-invariant, cycle-time multiples are reported
