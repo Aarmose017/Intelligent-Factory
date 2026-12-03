@@ -1,0 +1,1266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory Response Console</title>
+<!-- Look adapted from the dashdarkX dashboard template (MIT, ThemeWagon). Font: Mona Sans, SIL OFL 1.1, see /static/fonts/Mona-Sans-OFL.txt -->
+<style>
+@font-face {
+  font-family: "Mona Sans";
+  src: url("/static/fonts/Mona-Sans.woff2") format("woff2");
+  font-weight: 200 900;
+  font-display: swap;
+}
+
+:root {
+  --bg: #081028;
+  --bg-2: #0A1330;
+  --surface: #0B1739;
+  --surface-hover: #101F4A;
+  --glass: rgba(11, 23, 57, .55);
+  --glass-line: rgba(174, 185, 225, .10);
+  --glass-hi: rgba(255, 255, 255, .06);
+  --border: #1C274B;
+  --border-strong: #343B4F;
+
+  --ink: #FFFFFF;
+  --ink-2: #AEB9E1;
+  --ink-3: #7E89AC;
+
+  --purple: #CB3CFF;
+  --violet: #8A31F2;
+  --cyan: #00C2FF;
+  --blue: #0E43FB;
+  --green: #14CA74;
+  --yellow: #FDB52A;
+  --red: #FF5A65;
+  --purple-dim: rgba(203, 60, 255, .16);
+  --cyan-dim: rgba(0, 194, 255, .14);
+  --green-dim: rgba(5, 193, 104, .18);
+  --yellow-dim: rgba(255, 176, 22, .18);
+  --red-dim: rgba(255, 90, 101, .18);
+  --neutral-dim: rgba(174, 185, 225, .12);
+
+  --shadow: 0 8px 28px 0 rgba(1, 5, 17, .30), 0 2px 4px 0 rgba(1, 5, 17, .20);
+  --sans: "Mona Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+  --radius: 12px;
+  --radius-sm: 6px;
+  --sidebar-w: 248px;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 96px; }
+body {
+  margin: 0;
+  color: var(--ink);
+  font: 400 14px/1.5 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+  /* fallback when WebGL is unavailable; the canvas paints over it */
+  background:
+    radial-gradient(60vw 50vh at 12% 0%, rgba(203, 60, 255, .14), transparent 70%),
+    radial-gradient(50vw 50vh at 95% 100%, rgba(0, 194, 255, .10), transparent 70%),
+    var(--bg);
+  background-attachment: fixed;
+}
+h1, h2, h3, p { margin: 0; }
+a { color: inherit; text-decoration: none; }
+button { font: inherit; }
+:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; border-radius: var(--radius-sm); }
+#bg { position: fixed; inset: 0; inline-size: 100%; block-size: 100%; z-index: -1; display: block; }
+
+/* Glass surface: used on the sidebar, top bar, KPI cards and the receiver card */
+.glass {
+  background: var(--glass);
+  border: 1px solid var(--glass-line);
+  box-shadow: inset 0 1px 0 var(--glass-hi), var(--shadow);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+}
+
+/* Shell */
+.shell { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); min-block-size: 100dvh; }
+
+.sidebar {
+  position: sticky;
+  inset-block-start: 0;
+  block-size: 100dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 24px 14px;
+  overflow-y: auto;
+  border-width: 0 1px 0 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.brand { display: flex; align-items: center; gap: 10px; padding: 4px 10px; }
+.brand-mark {
+  inline-size: 28px; block-size: 28px; flex: none;
+  border-radius: 8px;
+  background: linear-gradient(128deg, var(--purple) 20%, var(--blue) 70%);
+  display: grid; place-items: center;
+}
+.brand-mark svg { inline-size: 16px; block-size: 16px; }
+.brand-name { font-size: 15.5px; font-weight: 700; letter-spacing: .01em; display: block; }
+.brand-sub { font-size: 11px; color: var(--ink-3); display: block; }
+
+.nav { display: flex; flex-direction: column; gap: 2px; }
+.nav-link {
+  position: relative;
+  display: flex; align-items: center; gap: 12px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-3);
+  font-size: 13.5px; font-weight: 500;
+  transition: background .25s var(--ease), color .25s var(--ease);
+}
+.nav-link svg { inline-size: 17px; block-size: 17px; flex: none; }
+.nav-link:hover { background: rgba(16, 31, 74, .6); color: var(--ink); }
+.nav-link.active { color: var(--purple); background: rgba(203, 60, 255, .08); }
+.nav-link.active::before {
+  content: ""; position: absolute; inset-block: 8px; inset-inline-start: -14px;
+  inline-size: 3px; border-radius: 0 3px 3px 0; background: var(--purple);
+}
+.side-rule { block-size: 1px; background: var(--glass-line); margin-inline: 8px; }
+
+.receiver-card { margin-block-start: auto; border-radius: var(--radius); padding: 14px; display: grid; gap: 12px; font-size: 12px; }
+.receiver-card dl { margin: 0; display: grid; gap: 10px; }
+.receiver-card dt { color: var(--ink-3); font-size: 11px; }
+.receiver-card dd { margin: 1px 0 0; color: var(--ink); font-weight: 500; word-break: break-all; }
+.mono { font-family: var(--mono); font-size: 12px; }
+
+/* Main */
+.main { padding: 0 28px 48px; display: flex; flex-direction: column; gap: 20px; min-inline-size: 0; }
+.topbar {
+  position: sticky; inset-block-start: 0; z-index: 5;
+  margin-inline: -28px; padding: 16px 28px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
+  border-width: 0 0 1px; border-radius: 0; box-shadow: none;
+}
+.topbar h1 { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+.topbar-sub { font-size: 12px; color: var(--ink-3); margin-top: 2px; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.ctrl-label { font-size: 12px; color: var(--ink-3); }
+
+/* Outline segmented control */
+.seg { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.seg button {
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px; font-weight: 500;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: border-color .2s var(--ease), color .2s var(--ease), background .2s var(--ease), transform .2s var(--ease);
+}
+.seg button:hover { border-color: var(--ink-3); color: var(--ink); background: rgba(16, 31, 74, .5); }
+.seg button:active { transform: scale(.97); }
+.seg button[aria-pressed="true"] {
+  border-color: transparent; color: #fff; font-weight: 600;
+  background: linear-gradient(128deg, var(--purple) 20%, var(--violet) 70%);
+  box-shadow: 0 4px 14px rgba(203, 60, 255, .25);
+}
+
+.stepper { display: inline-flex; align-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); }
+.stepper button {
+  border: 0; background: transparent; color: var(--ink-2);
+  inline-size: 30px; block-size: 30px; border-radius: 5px; cursor: pointer; font-size: 16px; line-height: 1;
+  transition: background .2s, color .2s;
+}
+.stepper button:hover { background: var(--surface-hover); color: var(--ink); }
+.stepper output { min-inline-size: 58px; text-align: center; font-size: 12.5px; font-weight: 600; }
+
+/* Cards */
+.card {
+  background: rgba(11, 23, 57, .82);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 20px;
+  min-inline-size: 0;
+  transition: border-color .3s var(--ease);
+}
+.card:hover { border-color: #2A3765; }
+.card-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; margin-block-end: 16px; }
+.card-title { font-size: 15px; font-weight: 600; }
+.card-sub { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
+.terms-group + .terms-group { margin-block-start: 22px; }
+.terms-group h3 { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3);
+                  margin: 0 0 10px; padding-block-end: 8px; border-block-end: 1px solid var(--glass-line); }
+.terms { margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 14px 28px; }
+.terms div { min-inline-size: 0; }
+.terms dt { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.terms dd { margin: 3px 0 0; font-size: 13px; line-height: 1.5; color: var(--ink-2); }
+
+/* Chips */
+.chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  font-size: 11px; font-weight: 600; white-space: nowrap; line-height: 1.5;
+}
+.chip.dot::before { content: ""; inline-size: 6px; block-size: 6px; border-radius: 50%; background: currentColor; }
+.c-green { color: var(--green); background: var(--green-dim); border-color: rgba(20, 202, 116, .25); }
+.c-yellow { color: var(--yellow); background: var(--yellow-dim); border-color: rgba(253, 181, 42, .25); }
+.c-red { color: var(--red); background: var(--red-dim); border-color: rgba(255, 90, 101, .25); }
+.c-cyan { color: var(--cyan); background: var(--cyan-dim); border-color: rgba(0, 194, 255, .25); }
+.c-purple { color: var(--purple); background: var(--purple-dim); border-color: rgba(203, 60, 255, .25); }
+.c-neutral { color: var(--ink-2); background: var(--neutral-dim); border-color: var(--border-strong); }
+.pulse::before { animation: pulse 2s ease-in-out infinite; }
+
+/* Grid */
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 18px; }
+.c3 { grid-column: span 3; } .c4 { grid-column: span 4; } .c5 { grid-column: span 5; }
+.c6 { grid-column: span 6; } .c7 { grid-column: span 7; } .c8 { grid-column: span 8; } .c12 { grid-column: span 12; }
+
+/* KPI cards, dashdarkX layout: icon + label on top, value + chip below */
+.kpi { border-radius: var(--radius); padding: 18px 20px; display: grid; gap: 14px; transition: transform .3s var(--ease), border-color .3s var(--ease), box-shadow .3s var(--ease); }
+.kpi:hover { transform: translateY(-3px); border-color: rgba(203, 60, 255, .35); box-shadow: inset 0 1px 0 var(--glass-hi), 0 14px 34px rgba(1, 5, 17, .45), 0 0 0 1px rgba(203, 60, 255, .12); }
+.kpi-top { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 12.5px; font-weight: 500; }
+.kpi-top svg { inline-size: 16px; block-size: 16px; color: var(--purple); flex: none; }
+.kpi-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.kpi-val { font-size: 26px; font-weight: 600; letter-spacing: .02em; line-height: 1.1; }
+.kpi-note { font-size: 11.5px; color: var(--ink-3); }
+
+.note-strip {
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  font-size: 12.5px; color: var(--ink-2);
+  border-inline-start: 3px solid var(--cyan);
+}
+.note-strip b { color: var(--ink); font-weight: 600; }
+
+/* Stacked horizontal bars (output mix) */
+.bars { display: grid; gap: 14px; }
+.bar-row { display: grid; grid-template-columns: 120px minmax(0, 1fr) 150px; align-items: center; gap: 14px; }
+.bar-head { font-size: 11px; color: var(--ink-3); margin-block-end: -6px; }
+.bar-head span:nth-child(2) { text-align: right; padding-inline-end: 2px; }
+.bar-head span:last-child, .delta { text-align: right; }
+.delta { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.v-g { color: var(--green); } .v-y { color: var(--yellow); } .v-r { color: var(--red); }
+.bar-name { font-size: 12.5px; font-weight: 600; }
+.bar-name small { display: block; font: 500 11px var(--mono); color: var(--ink-3); }
+.bar-pair { display: grid; gap: 5px; }
+.bar-line { display: grid; grid-template-columns: 24px minmax(0, 1fr) 118px; align-items: center; gap: 8px; font-size: 11px; color: var(--ink-3); }
+.bar-line .val { text-align: right; font-family: var(--mono); display: flex; justify-content: flex-end; gap: 8px; }
+.bar-line .val b { font-weight: 500; min-inline-size: 2.6em; }
+.bar-line .val b.zero { color: var(--ink-3); opacity: .5; }
+.bar-track { block-size: 8px; border-radius: 4px; background: rgba(52, 59, 79, .45); overflow: hidden; }
+.bar-fill { display: flex; block-size: 100%; transform-origin: left; animation: grow .9s var(--ease) both; }
+.bar-fill i { display: block; block-size: 100%; transition: filter .2s; }
+.bar-fill i:hover { filter: brightness(1.35); }
+.bar-line.off .bar-fill { opacity: .5; }
+
+/* Donut + legend list */
+.donut-wrap { display: grid; justify-items: center; gap: 18px; }
+.donut { position: relative; inline-size: 150px; block-size: 150px; }
+.donut svg { inline-size: 100%; block-size: 100%; transform: rotate(-90deg); }
+.donut circle { fill: none; stroke-width: 12; }
+.donut .arc { stroke-linecap: round; animation: sweep 1.1s var(--ease) both; transition: stroke-width .2s; }
+.donut .arc:hover { stroke-width: 15; }
+.donut-center { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+.donut-center b { font-size: 24px; font-weight: 600; }
+.donut-center span { font-size: 11px; color: var(--ink-3); }
+.legend-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; inline-size: 100%; }
+.legend-list li { display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 10px; font-size: 12.5px; color: var(--ink-2); padding-block-end: 10px; border-block-end: 1px solid var(--border); }
+.legend-list li:last-child { border: 0; padding: 0; }
+.legend-list i { inline-size: 8px; block-size: 8px; border-radius: 50%; }
+.legend-list b { color: var(--ink); font-weight: 600; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 16px; }
+
+/* Charts */
+.stat-heads { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-block-end: 10px; }
+.stat-head b { display: block; font-size: 22px; font-weight: 600; line-height: 1.2; }
+.stat-head span { font-size: 11.5px; color: var(--ink-3); }
+.chart-svg { display: block; inline-size: 100%; block-size: auto; overflow: visible; }
+.chart-svg text { fill: var(--ink-3); font: 500 11px var(--sans); }
+.chart-svg .grid-line { stroke: var(--border); stroke-dasharray: 3 4; }
+.chart-svg .wipe { transform-box: fill-box; transform-origin: left; animation: grow 1.1s var(--ease) both; }
+.chart-svg .pt .guide { stroke: var(--ink-3); stroke-dasharray: 2 3; opacity: 0; transition: opacity .15s; }
+.chart-svg .pt circle { transition: r .15s; }
+.chart-svg .pt:hover .guide { opacity: .7; }
+.chart-svg .pt:hover circle { r: 6; }
+.chart-svg .hit { fill: transparent; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12px; color: var(--ink-2); margin-block-start: 10px; }
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.sw { inline-size: 8px; block-size: 8px; border-radius: 50%; display: inline-block; }
+
+/* Tables */
+.table-wrap { overflow: auto; max-inline-size: 100%; }
+.table-wrap.tall { max-block-size: 420px; }
+table { inline-size: 100%; border-collapse: separate; border-spacing: 0; font-size: 12.5px; }
+thead th {
+  position: sticky; inset-block-start: 0; z-index: 1;
+  background: #0B1739;
+  color: var(--ink-3);
+  font-size: 11.5px; font-weight: 500;
+  text-align: left; padding: 10px 12px;
+  border-block-end: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+tbody td { padding: 11px 12px; border-block-end: 1px solid var(--border); white-space: nowrap; vertical-align: middle; transition: background .2s; }
+tbody tr:nth-of-type(odd) td { background: rgba(10, 19, 48, .6); }
+tbody tr:hover td { background: var(--surface-hover); }
+.num { text-align: right; font-family: var(--mono); }
+.sub { color: var(--ink-3); font-size: 11px; margin-inline-start: 4px; }
+.wrap-cell { white-space: normal; min-inline-size: 180px; color: var(--ink-2); }
+.micro { display: inline-flex; align-items: center; gap: 6px; }
+.micro-track { inline-size: 46px; block-size: 5px; background: var(--border-strong); border-radius: 3px; overflow: hidden; }
+.micro-fill { display: block; block-size: 100%; border-radius: 3px; transform-origin: left; animation: grow .8s var(--ease) both; }
+
+/* Tier list */
+.tier-list { display: grid; gap: 8px; margin-block-start: 14px; }
+.tier-row {
+  display: grid; grid-template-columns: 30px 1fr auto; align-items: center; gap: 10px;
+  padding: 10px 12px; border-radius: var(--radius-sm);
+  background: rgba(10, 19, 48, .6); border: 1px solid var(--border);
+  transition: border-color .25s var(--ease), transform .25s var(--ease);
+}
+.tier-row:hover { border-color: var(--t-c); transform: translateX(3px); }
+.tier-code { font: 700 12px var(--mono); color: var(--t-c); }
+.tier-name { font-size: 13px; font-weight: 600; }
+.tier-desc { font-size: 11.5px; color: var(--ink-3); }
+.topo-box { background: rgba(10, 19, 48, .6); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; }
+.topo-box svg { display: block; inline-size: 100%; block-size: auto; }
+.kv { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-block-start: 14px; padding-block-start: 12px; border-block-start: 1px solid var(--border); font-size: 12px; color: var(--ink-3); }
+.kv b { color: var(--ink); font-family: var(--mono); font-weight: 600; margin-inline-start: 4px; }
+
+/* Replay timeline */
+.track { position: relative; block-size: 112px; background: rgba(10, 19, 48, .6); border: 1px solid var(--border); border-radius: var(--radius-sm); margin-block-end: 12px; overflow: hidden; }
+.lane { position: absolute; inset-inline: 12px; block-size: 1px; background: var(--border-strong); }
+.band { position: absolute; inset-block: 10px 28px; background: var(--red-dim); border: 1px solid rgba(255, 90, 101, .45); border-radius: 4px; transform-origin: left; animation: grow .7s var(--ease) both; }
+.band span { position: absolute; inset-block-start: 4px; inset-inline-start: 6px; font-size: 10.5px; font-weight: 600; color: var(--red); white-space: nowrap; }
+.tick { position: absolute; inset-block-end: 6px; transform: translateX(-50%); font: 500 10.5px var(--mono); color: var(--ink-3); }
+.sup { position: absolute; inset-block-start: 68px; inline-size: 2px; block-size: 10px; margin-inline-start: -1px; background: var(--ink-3); opacity: .45; }
+.mk {
+  position: absolute; inset-block-start: 38px;
+  inline-size: 12px; block-size: 12px; margin-inline-start: -6px;
+  border-radius: 50%; background: var(--m-c); border: 2px solid var(--bg-2);
+  animation: pop .45s var(--ease) both; transition: transform .2s var(--ease), box-shadow .2s;
+}
+.mk:hover { transform: scale(1.5); box-shadow: 0 0 0 4px color-mix(in srgb, var(--m-c) 25%, transparent); }
+.mk.ring { background: var(--bg-2); border: 3px solid var(--m-c); }
+
+.empty { padding: 28px 12px; text-align: center; color: var(--ink-3); font-size: 13px; }
+footer.site { padding-block-start: 16px; border-block-start: 1px solid var(--border); font-size: 12px; color: var(--ink-3); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+
+/* Motion */
+.reveal { animation: rise .6s var(--ease) both; animation-delay: calc(var(--i, 0) * 70ms); }
+@keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+@keyframes grow { from { transform: scaleX(0); } }
+@keyframes sweep { from { stroke-dasharray: 0 100; } }
+@keyframes pop { from { transform: scale(0); } }
+@keyframes pulse { 50% { opacity: .35; } }
+
+@media (max-width: 1180px) {
+  .c3 { grid-column: span 6; }
+  .c4, .c5, .c6, .c7, .c8 { grid-column: span 12; }
+}
+@media (max-width: 860px) {
+  .shell { grid-template-columns: 1fr; }
+  .sidebar { position: static; block-size: auto; padding: 12px 16px; gap: 10px; border-width: 0 0 1px; }
+  .nav { flex-direction: row; overflow-x: auto; scrollbar-width: none; }
+  .nav-link { white-space: nowrap; padding: 8px 10px; }
+  .nav-link.active::before { display: none; }
+  .side-rule, .receiver-card { display: none; }
+  .main { padding: 0 16px 40px; }
+  .topbar { margin-inline: -16px; padding: 12px 16px; position: static; }
+  .c3 { grid-column: span 12; }
+  .bar-row { grid-template-columns: 1fr; gap: 6px; }
+  .bar-head span:not(:nth-child(2)) { display: none; }
+  .delta { justify-content: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+<canvas id="bg" aria-hidden="true"></canvas>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-bars" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M4 12h16M4 18h7"/></symbol>
+  <symbol id="i-table" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l5-6 4 3 7-8"/><path d="M3 21h18"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 0 1 14-5.3L20 9"/><path d="M20 4v5h-5"/><path d="M20 12a8 8 0 0 1-14 5.3L4 15"/><path d="M4 20v-5h5"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9.5 17h-19z"/><path d="M12 10v4M12 17.5v.01"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 21V5"/><path d="M9 7h6"/></symbol>
+  <symbol id="i-list"viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/></symbol>
+</svg>
+
+<div class="shell">
+  <aside class="sidebar glass" aria-label="Console navigation">
+    <a class="brand" href="#overview">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/></svg></span>
+      <span>
+        <span class="brand-name">Factory Response</span>
+        <span class="brand-sub">Team A · response layer</span>
+      </span>
+    </a>
+
+    <nav class="nav">
+      <a class="nav-link active" href="#overview"><svg><use href="#i-grid"/></svg>Overview</a>
+      <a class="nav-link" href="#output"><svg><use href="#i-bars"/></svg>Output mix</a>
+      <a class="nav-link" href="#results"><svg><use href="#i-table"/></svg>Evaluation</a>
+      <a class="nav-link" href="#tradeoffs"><svg><use href="#i-chart"/></svg>Tradeoffs</a>
+      <a class="nav-link" href="#policy"><svg><use href="#i-shield"/></svg>Policy</a>
+      <a class="nav-link" href="#timeline"><svg><use href="#i-clock"/></svg>Replay timeline</a>
+      <a class="nav-link" href="#live"><svg><use href="#i-pulse"/></svg>Live log</a>
+      <a class="nav-link" href="#terms"><svg><use href="#i-book"/></svg>Terminology</a>
+    </nav>
+
+    <div class="side-rule"></div>
+
+    <div class="receiver-card glass" id="receiver-side">
+      <span class="chip dot c-neutral">Checking receiver</span>
+    </div>
+  </aside>
+
+  <main class="main" id="overview">
+    <header class="topbar glass">
+      <div>
+        <h1>Response console</h1>
+        <p class="topbar-sub">Read-only view of policy/policy.yaml, the paired FactorySimPy replays and the receiver log.</p>
+      </div>
+      <div class="toolbar">
+        <span class="ctrl-label">Line</span>
+        <div class="seg" id="topology"></div>
+        <span class="ctrl-label">Operator delay</span>
+        <div class="seg" id="delay"></div>
+        <span id="status" class="chip dot c-neutral" role="status">Checking receiver</span>
+      </div>
+    </header>
+
+    <div id="assumptions"></div>
+
+    <section class="grid" id="stats" aria-label="Key numbers"></section>
+
+    <section class="grid" id="output">
+      <div class="card c8 reveal" style="--i:4">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Output mix, layer on vs off</h2>
+            <p class="card-sub" id="output-sub">Items at the Sink per run, mean of the fixed seeds</p>
+          </div>
+          <div class="legend" style="margin:0">
+            <span><i class="sw" style="background:var(--green)"></i>Good</span>
+            <span><i class="sw" style="background:var(--yellow)"></i>Degraded</span>
+            <span><i class="sw" style="background:var(--red)"></i>Bad</span>
+          </div>
+        </div>
+        <div class="bars" id="bars"><p class="empty">Loading results</p></div>
+      </div>
+
+      <div class="card c4 reveal" style="--i:5">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Policy coverage</h2>
+            <p class="card-sub">Techniques in docs/threat-analysis.md with a policy action</p>
+          </div>
+        </div>
+        <div id="coverage"><p class="empty">Loading coverage</p></div>
+      </div>
+    </section>
+
+    <section class="grid" id="results">
+      <div class="card c12 reveal" style="--i:6">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Paired evaluation, layer on vs off</h2>
+            <p class="card-sub" id="clean">Loading paired replay results</p>
+          </div>
+        </div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Paired attack evaluation" id="eval-table">
+          <p class="empty">Loading results</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid" id="tradeoffs">
+      <div class="card c6" id="chart-delay"><p class="empty">Loading delay sweep</p></div>
+      <div class="card c6" id="chart-fp"><p class="empty">Loading false-positive sweep</p></div>
+      <div class="card c12" id="evasion-card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Adaptive white-box evasion (static vs composite rules)</h2>
+            <p class="card-sub">Attacker knows policy/policy.yaml thresholds; 10 fixed seeds per scenario</p>
+          </div>
+        </div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Adaptive evasion evaluation" id="evasion-table">
+          <p class="empty">Loading evasion results</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid" id="policy">
+      <div class="card c5">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Line and action tiers</h2>
+            <p class="card-sub" id="topo-caption">Loading line structure</p>
+          </div>
+        </div>
+        <div class="topo-box" id="topo-diagram"></div>
+        <div class="tier-list">
+          <div class="tier-row" style="--t-c: var(--ink-2)">
+            <span class="tier-code">T0</span>
+            <div><div class="tier-name">Log only</div><div class="tier-desc">Record the event, no production cost</div></div>
+            <span class="chip c-neutral" data-tier="0">0 rules</span>
+          </div>
+          <div class="tier-row" style="--t-c: var(--cyan)">
+            <span class="tier-code">T1</span>
+            <div><div class="tier-name">Alert operator</div><div class="tier-desc">Notify a person, line keeps running</div></div>
+            <span class="chip c-cyan" data-tier="1">0 rules</span>
+          </div>
+          <div class="tier-row" style="--t-c: var(--yellow)">
+            <span class="tier-code">T2</span>
+            <div><div class="tier-name">Isolate subsystem</div><div class="tier-desc">Take one machine out, partial loss on the parallel line</div></div>
+            <span class="chip c-yellow" data-tier="2">0 rules</span>
+          </div>
+          <div class="tier-row" style="--t-c: var(--red)">
+            <span class="tier-code">T3</span>
+            <div><div class="tier-name">Safe mode</div><div class="tier-desc">Operator confirms, line drains to idle, then a live probe</div></div>
+            <span class="chip c-red" data-tier="3">0 rules</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card c7">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Policy table</h2>
+            <p class="card-sub">policy/policy.yaml, highest matching tier wins, checked at startup</p>
+          </div>
+        </div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Policy rules" id="rules">
+          <p class="empty">Loading policy</p>
+        </div>
+        <div class="kv" id="settings"></div>
+      </div>
+    </section>
+
+    <section class="grid" id="timeline">
+      <div class="card c12">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Single run replay</h2>
+            <p class="card-sub">Ground-truth attack window against the logged decisions and containment</p>
+          </div>
+          <div class="toolbar">
+            <div class="seg" id="tl-attack"></div>
+            <div class="stepper">
+              <button type="button" id="seed-prev" aria-label="Previous seed">&lsaquo;</button>
+              <output id="seed">Seed 0</output>
+              <button type="button" id="seed-next" aria-label="Next seed">&rsaquo;</button>
+            </div>
+          </div>
+        </div>
+        <div class="track" id="track"></div>
+        <div class="legend">
+          <span><i class="sw" style="background:var(--red)"></i>Attack window</span>
+          <span><i class="sw" style="background:var(--cyan)"></i>Alert (T1)</span>
+          <span><i class="sw" style="background:var(--yellow)"></i>Isolate (T2)</span>
+          <span><i class="sw" style="background:var(--purple)"></i>Operator confirmed</span>
+          <span><i class="sw" style="background:var(--green)"></i>Contained / resolved</span>
+        </div>
+        <div class="table-wrap tall" style="margin-block-start:12px" tabindex="0" role="region" aria-label="Replay events" id="events"></div>
+      </div>
+    </section>
+
+    <section class="grid" id="live">
+      <div class="card c12">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Live receiver log</h2>
+            <p class="card-sub">logs/response.jsonl, SHA-256 hash chained, refreshed every 5 seconds</p>
+          </div>
+          <div id="live-badges" class="toolbar"></div>
+        </div>
+        <div id="approvals-bar" style="margin-block-end:12px"></div>
+        <div class="table-wrap tall" tabindex="0" role="region" aria-label="Live receiver log" id="live-log">
+          <p class="empty">Loading live log</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid" id="terms">
+      <div class="card c12">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Terminology</h2>
+            <p class="card-sub">What the words on this page mean. Numbers such as window lengths and limits are in the Policy section.</p>
+          </div>
+        </div>
+
+        <div class="terms-group">
+          <h3>The line and the test runs</h3>
+          <dl class="terms">
+            <div><dt>Line</dt><dd>The simulated production line in FactorySimPy: a Source makes items, buffers hold them, a machine processes them and the Sink collects finished items.</dd></div>
+            <div><dt>Topology</dt><dd>The shape of the line. Single is Team B's line with one machine. Parallel has two machines side by side, so one can be stopped while the other keeps working.</dd></div>
+            <div><dt>Seed</dt><dd>A number that fixes every random choice in a run, including when the attack starts. The same seed always gives the same run, so results can be repeated. We use a fixed set of seeds and show the mean.</dd></div>
+            <div><dt>Baseline (clean run)</dt><dd>The same line and seed with no attack. It shows what normal output looks like, and the dashed line in the output chart marks it.</dd></div>
+            <div><dt>Layer on / layer off</dt><dd>The same attack and seed run twice. On, our layer acts on the line. Off, decisions are still logged but nothing touches the line. The difference is what the layer saved or cost.</dd></div>
+            <div><dt>Attack technique</dt><dd>The MITRE ATT&amp;CK for ICS ID of the attack we injected, for example T0836. The detector never sees it. We use it for the labels and for policy coverage.</dd></div>
+            <div><dt>Replay</dt><dd>Running every attack through the line, the detector and our layer in simulation, with fixed seeds and a fixed operator delay. This produces the numbers on this page.</dd></div>
+          </dl>
+        </div>
+
+        <div class="terms-group">
+          <h3>Alerts and incidents</h3>
+          <dl class="terms">
+            <div><dt>Alert</dt><dd>One JSON message from the detector saying a process signal left its normal band. It names the incident class, a confidence and the affected machine.</dd></div>
+            <div><dt>Detector</dt><dd>The part that watches the line and sends alerts. That is Team B's job. Until their detector sends alerts, the numbers here come from our own stand-in detector.</dd></div>
+            <div><dt>Confidence</dt><dd>How sure the detector is, from 0 to 1. Each policy rule has a minimum confidence it needs before it applies.</dd></div>
+            <div><dt>Incident class</dt><dd>The kind of deviation the detector saw, for example sensor drift or sequence violation. It describes what the process did, not who did it.</dd></div>
+            <div><dt>Incident</dt><dd>What we treat as one problem. Alerts with the same class and machine join the same incident while it is open, so one problem gets one decision. A later alert can only move it up a tier.</dd></div>
+            <div><dt>Correlation window</dt><dd>How long an incident keeps absorbing matching alerts after its last one. After that, a new alert starts a new incident.</dd></div>
+            <div><dt>Policy</dt><dd>The rules in policy/policy.yaml. Each rule maps an incident class and a minimum confidence to a tier. When two rules match, the higher tier wins.</dd></div>
+            <div><dt>Unmatched tier</dt><dd>The tier an alert gets when no rule matches it, for example an unknown class. It is never higher than the lowest rule for that class, and never stops a machine.</dd></div>
+          </dl>
+        </div>
+
+        <div class="terms-group">
+          <h3>Actions</h3>
+          <dl class="terms">
+            <div><dt>Tier</dt><dd>How disruptive the response is: 0 log only, 1 alert the operator, 2 isolate, 3 safe state.</dd></div>
+            <div><dt>Log only (tier 0)</dt><dd>Write the decision to the log and do nothing else.</dd></div>
+            <div><dt>Alert operator (tier 1)</dt><dd>Tell the operator. The line keeps running.</dd></div>
+            <div><dt>Isolate (tier 2)</dt><dd>Stop one machine: it finishes what it holds and takes nothing new. On the single line this stops all output. On the parallel line the other machine keeps working.</dd></div>
+            <div><dt>Safe state / safe mode (tier 3)</dt><dd>The Source stops making items, everything already on the line drains to the Sink and the machines go idle. It only runs after the operator confirms.</dd></div>
+            <div><dt>Operator delay</dt><dd>A fixed wait that stands in for a person confirming tier 3. Making it fixed keeps replays repeatable. The switch in the top bar shows the results for each delay we tested.</dd></div>
+            <div><dt>Contained</dt><dd>The action ran and its effect shows up on the line.</dd></div>
+            <div><dt>Resolved</dt><dd>The line is back to normal, the precondition check passed and the incident is closed.</dd></div>
+            <div><dt>Precondition check</dt><dd>Before restarting, the machine settings must stay normal for a whole correlation window. After safe state there is also a short trial run with no new alerts.</dd></div>
+          </dl>
+        </div>
+
+        <div class="terms-group">
+          <h3>Safety controls</h3>
+          <dl class="terms">
+            <div><dt>Rate limit</dt><dd>A cap on how many disruptive actions (tier 2 or 3) can run in a time window. Extra ones drop to tier 1, so a flood of fake alerts cannot keep stopping the line.</dd></div>
+            <div><dt>Hash-chained log</dt><dd>Every log line carries a SHA-256 hash that includes the line before it. Editing or deleting any line breaks the chain, and scripts/verify_log.py reports where.</dd></div>
+            <div><dt>Sender key and mTLS</dt><dd>Ways the receiver checks that an alert really came from the detector: a shared key in a header, and certificates on both ends.</dd></div>
+            <div><dt>Duplicate and stale alerts</dt><dd>An alert id seen before is rejected, so a captured alert cannot be replayed. Old alerts can also be rejected by age.</dd></div>
+            <div><dt>Watchdog</dt><dd>Checks that the receiver is alive. If our layer dies the line keeps running (fails open) instead of stopping.</dd></div>
+          </dl>
+        </div>
+
+        <div class="terms-group">
+          <h3>Measures</h3>
+          <dl class="terms">
+            <div><dt>Good, degraded and bad items</dt><dd>How we stand in for physical harm. Good items were processed normally. Degraded items were processed while the machine ran out of spec, as in drift. Bad items reached the Sink without being processed, as in skip a step.</dd></div>
+            <div><dt>Recovery rate</dt><dd>The share of tier 2 and 3 incidents that ended resolved, with the line back to normal.</dd></div>
+            <div><dt>Wrong action</dt><dd>An action of tier 1 or higher with no attack running, of the wrong class, or outside the attack plus one correlation window.</dd></div>
+            <div><dt>False alert rate</dt><dd>How often the tradeoff test injects fake alerts, per simulation tick, to measure what wrong responses cost.</dd></div>
+            <div><dt>Good lost / bad prevented</dt><dd>Compared with layer off: good items the response cost, and bad items it kept from reaching the Sink.</dd></div>
+            <div><dt>Time to decision</dt><dd>Time from the attack's start (or, live, from an alert's arrival) to the decision being logged.</dd></div>
+            <div><dt>Policy coverage</dt><dd>How many techniques in our threat analysis have a policy action, out of all the techniques listed.</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <footer class="site">
+      <span>Team A · Intelligent Factory capstone, FIU</span>
+      <span>Read-only: reads policy/ and logs/, never writes</span>
+    </footer>
+  </main>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const get = url => fetch(url).then(r => r.ok ? r.json() : Promise.reject(new Error(`${url}: ${r.status}`)));
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const r1 = v => Math.round(v * 10) / 10;
+
+const TIER_CHIP = { 0: "c-neutral", 1: "c-cyan", 2: "c-yellow", 3: "c-red" };
+const ACTION_COLOR = { log_only: "var(--ink-3)", alert_operator: "var(--cyan)", isolate: "var(--yellow)", safe_state: "var(--red)" };
+const ACTION_LABEL = { log_only: "Log only", alert_operator: "Alert operator", isolate: "Isolate", safe_state: "Safe state" };
+const CLASS_LABEL = {
+  sensor_drift: "Sensor drift", sequence_violation: "Sequence violation",
+  io_oscillation: "Brute force I/O", unexpected_stoppage: "Unexpected stoppage", telemetry_spoof: "Telemetry spoof"
+};
+const EVENT_LABEL = {
+  decision: "Decision", suppressed: "Suppressed", contained: "Contained", resolved: "Resolved",
+  operator_confirmed: "Operator confirmed", operator_denied: "Operator denied",
+  approval_requested: "Approval pending", approval_expired: "Approval expired",
+  precondition_failed: "Precondition failed", rejected: "Rejected", startup: "Receiver started"
+};
+const ATTACKS = [
+  ["drift", "Drift", "T0836"],
+  ["skip_step", "Skip step", "T0889"],
+  ["brute_force_io", "Brute I/O", "T0806"],
+  ["device_shutdown", "Shutdown", "T0816"],
+  ["spoof_report", "Spoof", "T1692.002"],
+];
+const sec = s => s == null ? "-" : `${s.toFixed(1)}s`;
+const state = { topology: "single", delay: "5", attack: "drift", seed: 0 };
+let R = null;
+let P = { rules: [], settings: {} };
+
+/* ---------- WebGL background: slow drifting light over the navy base ---------- */
+function startBackground() {
+  const cv = $("#bg");
+  const gl = cv.getContext("webgl", { antialias: false, alpha: false, powerPreference: "low-power" });
+  if (!gl) { cv.remove(); return; }
+  const vs = "attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}";
+  const fs = `precision mediump float;
+uniform vec2 u_res;uniform float u_t;
+float blob(vec2 p,vec2 c,float r){vec2 d=p-c;return exp(-dot(d,d)/(r*r));}
+float hash(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+void main(){
+  vec2 uv=gl_FragCoord.xy/u_res;float a=u_res.x/u_res.y;vec2 p=vec2(uv.x*a,uv.y);float t=u_t*.05;
+  vec3 c=vec3(.031,.063,.157);
+  c+=vec3(.80,.24,1.)*.15*blob(p,vec2(a*(.16+.07*sin(t*1.7)),.95+.05*cos(t*1.3)),.55);
+  c+=vec3(0.,.76,1.)*.09*blob(p,vec2(a*(.88+.05*cos(t*1.1)),.12+.07*sin(t*1.9)),.6);
+  c+=vec3(.05,.26,.98)*.10*blob(p,vec2(a*(.55+.12*sin(t*.9)),.5+.1*cos(t*1.5)),.7);
+  vec2 f=abs(fract(gl_FragCoord.xy/40.)-.5);
+  c+=vec3(.68,.72,.88)*.018*smoothstep(.47,.5,max(f.x,f.y))*(1.-uv.y*.6);
+  c+=(hash(gl_FragCoord.xy)-.5)*.012;
+  c*=1.-.28*length(uv-.5);
+  gl_FragColor=vec4(c,1.);
+}`;
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+  const pr = gl.createProgram();
+  gl.attachShader(pr, sh(gl.VERTEX_SHADER, vs));
+  gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(pr);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { cv.remove(); return; }
+  gl.useProgram(pr);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(pr, "p");
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const uRes = gl.getUniformLocation(pr, "u_res"), uT = gl.getUniformLocation(pr, "u_t");
+  // half resolution is enough for soft gradients and keeps the GPU cost low
+  const size = () => { cv.width = Math.ceil(innerWidth * .5); cv.height = Math.ceil(innerHeight * .5); gl.viewport(0, 0, cv.width, cv.height); };
+  const draw = t => { gl.uniform2f(uRes, cv.width, cv.height); gl.uniform1f(uT, t / 1000); gl.drawArrays(gl.TRIANGLES, 0, 3); };
+  size();
+  addEventListener("resize", () => { size(); if (REDUCED) draw(0); });
+  cv.addEventListener("webglcontextlost", e => { e.preventDefault(); cv.remove(); });
+  if (REDUCED) { draw(0); return; }
+  let last = 0;
+  const loop = t => {
+    if (!document.hidden && t - last > 33) { draw(t); last = t; }  // about 30 fps is plenty for this drift
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
+
+function countUp(el) {
+  const to = Number(el.dataset.to), suf = el.dataset.suf || "";
+  if (REDUCED) { el.textContent = to + suf; return; }
+  const t0 = performance.now();
+  const step = now => {
+    const k = Math.min(1, (now - t0) / 800), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = Math.round(to * e) + suf;
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function activeTopoData() {
+  if (!R) return null;
+  if (R.by_topology && R.by_topology[state.topology]) return R.by_topology[state.topology];
+  return { cycle_time_s: R.cycle_time_s || 0.8, by_delay: R.by_delay };
+}
+
+function segmented(el, options, value, onChange) {
+  el.setAttribute("role", "group");
+  el.innerHTML = options.map(([v, label]) =>
+    `<button type="button" data-v="${esc(v)}" aria-pressed="${String(v) === String(value)}">${esc(label)}</button>`).join("");
+  el.onclick = e => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    el.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b));
+    onChange(b.dataset.v);
+  };
+}
+
+/* ---------- KPI cards ---------- */
+function kpi(i, icon, label, val, chip, note, reveal) {
+  return `<div class="kpi glass c3${reveal ? " reveal" : ""}" style="--i:${i}">
+    <div class="kpi-top"><svg><use href="#${icon}"/></svg>${label}</div>
+    <div class="kpi-row">${val}${chip}</div>
+    <span class="kpi-note">${note}</span>
+  </div>`;
+}
+
+function renderStats(first) {
+  const td = activeTopoData();
+  const runs = td ? Object.values(td.by_delay).flatMap(d => Object.entries(d).filter(([k]) => k.endsWith("layer on")).map(([, v]) => v)) : [];
+  const rates = runs.map(r => r.recovery_rate).filter(v => v != null);
+  const wrong = runs.reduce((n, r) => n + (r.wrong_actions || 0), 0);
+  const cov = R?.coverage;
+  const minRec = rates.length ? Math.round(Math.min(...rates) * 100) : null;
+  const tiers = P.rules.map(r => r.tier);
+  // integers only, so the count-up never shows a misleading fraction
+  const num = (to, suf = "") => to == null ? `<span class="kpi-val">-</span>` : `<span class="kpi-val" data-to="${to}" data-suf="${esc(suf)}">${to}${esc(suf)}</span>`;
+  $("#stats").innerHTML = [
+    kpi(0, "i-repeat", "Recovery rate, worst case", num(minRec, "%"),
+      rates.length ? `<span class="chip ${minRec === 100 ? "c-green" : "c-yellow"}">${rates.length} cases</span>` : "",
+      `Layer-on cases that get back to baseline, ${esc(state.topology)} line`, first),
+    kpi(1, "i-target", "ATT&amp;CK for ICS coverage", num(cov?.with_a_policy_action, cov ? `/${cov.techniques_in_threat_analysis}` : ""),
+      cov ? `<span class="chip c-cyan">${Math.round(cov.with_a_policy_action / cov.techniques_in_threat_analysis * 100)}%</span>` : "",
+      cov ? `${cov.not_covered.length} techniques without an action yet` : "Run python -m sim.replay", first),
+    kpi(2, "i-alert", "Wrong responses, all replays", num(R ? wrong : null),
+      R ? `<span class="chip ${wrong === 0 ? "c-green" : "c-red"}">${wrong === 0 ? "none" : "check log"}</span>` : "",
+      "No injected noise here. The cost under noise is in the false-positive sweep", first),
+    kpi(3, "i-list", "Policy rules", num(P.rules.length),
+      tiers.length ? `<span class="chip c-purple">T${Math.min(...tiers)} to T${Math.max(...tiers)}</span>` : "",
+      "Loaded and checked from policy/policy.yaml", first),
+  ].join("");
+  $("#stats").querySelectorAll(".kpi-val[data-to]").forEach(countUp);
+}
+
+/* ---------- Policy ---------- */
+function renderPolicy() {
+  const { rules, settings } = P;
+  const sorted = [...rules].sort((a, b) => b.tier - a.tier || b.min_confidence - a.min_confidence);
+  $("#rules").innerHTML = `<table>
+    <thead><tr><th>ATT&amp;CK</th><th>Incident class</th><th class="num">Min confidence</th><th>Tier</th></tr></thead>
+    <tbody>${sorted.map(r => `<tr>
+      <td class="mono">${esc(r.technique)}</td>
+      <td>${esc(CLASS_LABEL[r.incident_class] || r.incident_class)}</td>
+      <td class="num">&ge; ${esc(r.min_confidence)}</td>
+      <td><span class="chip dot ${TIER_CHIP[r.tier] || "c-neutral"}">T${esc(r.tier)}</span></td>
+    </tr>`).join("")}</tbody></table>`;
+  const rl = settings.rate_limit || {};
+  const age = settings.max_alert_age_s;
+  const comp = P.composite_rules || [];
+  $("#settings").innerHTML = [
+    ["Window", `${settings.correlation_window}s`],
+    ["Operator delay", `${settings.operator_delay}s`],
+    ["Approval timeout", `${settings.approval_timeout_s || 30}s`],
+    ["Check", `${settings.check_period}s`],
+    ["Rate limit", `${rl.max_actions}/${rl.per_seconds}s per tier`],
+    ["Composite rules", `${comp.length} active`],
+    ["Stale check", age == null ? "off" : `>${age}s`],
+  ].map(([k, v]) => `<span>${esc(k)}<b>${esc(v)}</b></span>`).join("");
+  document.querySelectorAll("[data-tier]").forEach(el => {
+    const n = rules.filter(r => r.tier === Number(el.dataset.tier)).length;
+    el.textContent = `${n} rule${n === 1 ? "" : "s"}`;
+  });
+}
+
+function renderTopologyDiagram() {
+  const box = $("#topo-diagram");
+  const cap = $("#topo-caption");
+  const node = (x, y, w, label, kind) => {
+    const c = kind === "m1" ? ["rgba(253,181,42,.14)", "#FDB52A", "#FDB52A"] : kind === "m2" ? ["rgba(20,202,116,.14)", "#14CA74", "#14CA74"] : ["rgba(11,23,57,.9)", "#343B4F", kind === "end" ? "#AEB9E1" : "#7E89AC"];
+    return `<rect x="${x}" y="${y}" width="${w}" height="26" rx="5" fill="${c[0]}" stroke="${c[1]}"/><text x="${x + w / 2}" y="${y + 17}" text-anchor="middle" fill="${c[2]}" font-size="10.5" font-weight="${kind ? 700 : 500}">${label}</text>`;
+  };
+  const ln = (x1, y1, x2, y2, m) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#343B4F" stroke-width="1.5" marker-end="url(#${m})"/>`;
+  const marker = m => `<defs><marker id="${m}" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,1 L7,4 L0,7 Z" fill="#7E89AC"/></marker></defs>`;
+  if (state.topology === "parallel") {
+    cap.textContent = "Two-branch line, 0.5 s per item. Tier 2 isolates MACHINE1 while MACHINE2 keeps running";
+    box.innerHTML = `<svg viewBox="0 0 420 90" role="img" aria-label="Parallel two-machine line">${marker("pa")}
+      ${ln(56, 45, 94, 24, "pa")}${ln(56, 45, 94, 66, "pa")}${ln(146, 24, 170, 24, "pa")}${ln(146, 66, 170, 66, "pa")}
+      ${ln(252, 24, 276, 24, "pa")}${ln(252, 66, 276, 66, "pa")}${ln(328, 24, 364, 45, "pa")}${ln(328, 66, 364, 45, "pa")}
+      ${node(6, 32, 50, "SRC", "end")}${node(96, 11, 50, "BUF1A")}${node(96, 53, 50, "BUF1B")}
+      ${node(172, 11, 80, "MACHINE1", "m1")}${node(172, 53, 80, "MACHINE2", "m2")}
+      ${node(278, 11, 50, "BUF2A")}${node(278, 53, 50, "BUF2B")}${node(366, 32, 48, "SINK", "end")}</svg>`;
+  } else {
+    cap.textContent = "Team B single line, 0.8 s per item. Isolating MACHINE1 stops all flow";
+    box.innerHTML = `<svg viewBox="0 0 420 50" role="img" aria-label="Single machine line">${marker("sa")}
+      ${ln(56, 25, 94, 25, "sa")}${ln(146, 25, 170, 25, "sa")}${ln(252, 25, 276, 25, "sa")}${ln(328, 25, 364, 25, "sa")}
+      ${node(6, 12, 50, "SRC", "end")}${node(96, 12, 50, "BUF1")}${node(172, 12, 80, "MACHINE1", "m1")}
+      ${node(278, 12, 50, "BUF2")}${node(366, 12, 48, "SINK", "end")}</svg>`;
+  }
+}
+
+/* ---------- Output mix: stacked horizontal bars ---------- */
+function renderBars() {
+  const td = activeTopoData();
+  if (!td) { $("#bars").innerHTML = `<p class="empty">No replay results yet. Run python -m sim.replay.</p>`; return; }
+  const d = td.by_delay[state.delay];
+  const rows = [["clean", "Clean baseline", "-"], ...ATTACKS].filter(([k]) => d[`${k} / layer on`] && d[`${k} / layer off`]);
+  const total = r => r.good_items + (r.degraded_items || 0) + r.bad_items;
+  const max = Math.max(1, ...rows.flatMap(([k]) => [total(d[`${k} / layer on`]), total(d[`${k} / layer off`])]));
+  const line = (tag, r, cls, delay) => {
+    const seg = (v, c, name) => v > 0 ? `<i style="width:${(v / max) * 100}%;background:${c}" title="${esc(`${name}: ${r1(v)}`)}"></i>` : "";
+    return `<div class="bar-line ${cls}"><span>${tag}</span>
+      <div class="bar-track"><div class="bar-fill" style="animation-delay:${delay}ms">${seg(r.good_items, "var(--green)", "Good")}${seg(r.degraded_items || 0, "var(--yellow)", "Degraded")}${seg(r.bad_items, "var(--red)", "Bad")}</div></div>
+      <span class="val">${num(r.good_items, "v-g", "good")}${num(r.degraded_items || 0, "v-y", "degraded")}${num(r.bad_items, "v-r", "bad")}</span></div>`;
+  };
+  const num = (v, cls, name) => `<b class="${v > 0 ? cls : "zero"}" title="${name}">${r1(v)}</b>`;
+  // what turning the layer on changed; for degraded and bad, fewer is the good direction
+  const delta = (on, off) => {
+    const parts = [["good_items", "good", 1], ["degraded_items", "degraded", -1], ["bad_items", "bad", -1]]
+      .map(([key, name, better]) => [r1((on[key] || 0) - (off[key] || 0)), name, better])
+      .filter(([v]) => v !== 0)
+      .map(([v, name, better]) => `<span class="chip ${v * better > 0 ? "c-green" : "c-red"}">${v > 0 ? "+" : "−"}${Math.abs(v)} ${name}</span>`);
+    return parts.length ? parts.join("") : `<span class="chip c-neutral">no change</span>`;
+  };
+  $("#bars").innerHTML = `<div class="bar-row bar-head"><span></span><span>good · degraded · bad</span><span>Layer on vs off</span></div>` +
+    rows.map(([k, name, tech], i) => `<div class="bar-row">
+      <div class="bar-name">${esc(name)}<small>${esc(tech)}</small></div>
+      <div class="bar-pair">${line("on", d[`${k} / layer on`], "on", i * 60)}${line("off", d[`${k} / layer off`], "off", i * 60 + 30)}</div>
+      <div class="delta">${delta(d[`${k} / layer on`], d[`${k} / layer off`])}</div>
+    </div>`).join("");
+  $("#output-sub").textContent = `Items at the Sink per run, mean of ${R.seeds.length} seeds, ${state.topology} line, ${state.delay} s operator delay. Green change is better with the layer on, red is worse`;
+}
+
+/* ---------- Coverage donut ---------- */
+function renderCoverage() {
+  const cov = R?.coverage;
+  if (!cov) { $("#coverage").innerHTML = `<p class="empty">Run python -m sim.replay to compute coverage.</p>`; return; }
+  const n = cov.techniques_in_threat_analysis, yes = cov.with_a_policy_action, no = n - yes;
+  const pYes = (yes / n) * 100;
+  $("#coverage").innerHTML = `
+    <div class="donut-wrap">
+      <div class="donut">
+        <svg viewBox="0 0 120 120" aria-hidden="true">
+          <defs><linearGradient id="cov-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#CB3CFF"/><stop offset="1" stop-color="#00C2FF"/></linearGradient></defs>
+          <circle cx="60" cy="60" r="48" stroke="rgba(52,59,79,.55)"/>
+          <circle class="arc" cx="60" cy="60" r="48" pathLength="100" stroke="url(#cov-g)" stroke-dasharray="${pYes.toFixed(2)} 100"><title>${yes} with a policy action</title></circle>
+        </svg>
+        <div class="donut-center"><b>${yes}/${n}</b><span>techniques</span></div>
+      </div>
+      <ul class="legend-list">
+        <li><i style="background:var(--purple)"></i>With an action<b>${yes} · ${Math.round(pYes)}%</b></li>
+        <li><i style="background:var(--border-strong)"></i>No action yet<b>${no} · ${100 - Math.round(pYes)}%</b></li>
+      </ul>
+    </div>
+    <div class="tags">${cov.covered.map(t => `<span class="chip c-purple">${esc(t)}</span>`).join("")}</div>`;
+}
+
+/* ---------- Evaluation table ---------- */
+function microCell(on, off, maxVal, color) {
+  const pct = Math.min(100, Math.round((on / Math.max(maxVal, 1)) * 100));
+  return `<div class="micro"><span class="mono">${esc(r1(on))}</span><span class="sub">/ ${esc(r1(off))}</span>` +
+    `<span class="micro-track"><span class="micro-fill" style="width:${pct}%;background:${color}"></span></span></div>`;
+}
+
+function renderResults() {
+  renderTopologyDiagram();
+  const td = activeTopoData();
+  if (!td) return;
+  const d = td.by_delay[state.delay];
+  const cycle = td.cycle_time_s;
+  const clean = d["clean / layer on"];
+  const maxGood = clean ? clean.good_items : 400;
+  const t = s => s ? `${sec(s.median)}<span class="sub">${(s.median / cycle).toFixed(1)}c</span>` : "-";
+  const rows = [["clean", "Clean baseline", "-"], ...ATTACKS].map(([k, name, tech]) => {
+    const on = d[`${k} / layer on`], off = d[`${k} / layer off`];
+    if (!on || !off) return "";
+    const rec = on.recovery_rate == null
+      ? `<span class="chip c-neutral">${k === "clean" ? "Baseline" : "Tier 1 only"}</span>`
+      : `<span class="chip dot c-green">${Math.round(on.recovery_rate * 100)}%</span>`;
+    return `<tr>
+      <td><b>${esc(name)}</b></td>
+      <td class="mono" style="color:var(--ink-2)">${esc(tech)}</td>
+      <td class="num">${t(on.detect_s)}</td>
+      <td class="num">${t(on.safe_state_s)}</td>
+      <td class="num">${t(on.resolve_s)}</td>
+      <td>${microCell(on.good_items, off.good_items, maxGood, "var(--green)")}</td>
+      <td>${microCell(on.degraded_items || 0, off.degraded_items || 0, Math.max(off.degraded_items || 1, 10), "var(--yellow)")}</td>
+      <td>${microCell(on.bad_items, off.bad_items, Math.max(off.bad_items || 1, 12), "var(--red)")}</td>
+      <td>${rec}</td>
+    </tr>`;
+  }).join("");
+  $("#eval-table").innerHTML = `<table>
+    <thead><tr>
+      <th>Scenario</th><th>ATT&amp;CK</th><th class="num">Detect</th><th class="num">Safe state</th><th class="num">Resolve</th>
+      <th>Good (on / off)</th><th>Degraded (on / off)</th><th>Bad (on / off)</th><th>Recovery</th>
+    </tr></thead>
+    <tbody>${rows}</tbody></table>`;
+  $("#clean").textContent = clean
+    ? `Medians over ${R.seeds.length} seeds, times from attack start. 1 cycle = ${cycle} s. Clean baseline = ${clean.good_items} good items`
+    : "";
+  renderBars();
+  renderTradeoffs();
+}
+
+/* ---------- Area charts with stat headers ---------- */
+let gradId = 0;
+function areaChart(points, xKey, xFmt, series) {
+  const W = 460, H = 200, L = 36, Rp = 14, T = 12, B = 28;
+  const top = Math.max(1, ...series.flatMap(s => points.map(p => p[s.key])));
+  const mag = 10 ** Math.floor(Math.log10(top / 4));
+  const yStep = mag * [1, 2, 2.5, 5, 10].find(m => m * mag >= top / 4);
+  const yMax = Math.ceil(top / yStep) * yStep;
+  // sweeps are unevenly spaced (0, 2, 5 ... 60), so points sit at equal steps and the label carries the value
+  const sx = i => L + (i / Math.max(1, points.length - 1)) * (W - L - Rp);
+  const sy = y => T + (1 - y / yMax) * (H - T - B);
+  const grid = Array.from({ length: Math.round(yMax / yStep) + 1 }, (_, i) => {
+    const y = sy(i * yStep);
+    return `<line class="grid-line" x1="${L}" y1="${y}" x2="${W - Rp}" y2="${y}"/><text x="${L - 8}" y="${y + 4}" text-anchor="end">${r1(i * yStep)}</text>`;
+  }).join("");
+  const xTicks = points.map((p, i) => `<text x="${sx(i)}" y="${H - 8}" text-anchor="middle">${esc(xFmt(p[xKey]))}</text>`).join("");
+  const id = `g${++gradId}`;
+  const defs = series.map((s, k) => `<linearGradient id="${id}-${k}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${s.color}" stop-opacity=".32"/><stop offset="1" stop-color="${s.color}" stop-opacity="0"/></linearGradient>`).join("");
+  const paths = series.map((s, k) => {
+    const pts = points.map((p, i) => [sx(i), sy(p[s.key])]);
+    const d = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+    const area = `<path d="${d} L${pts[pts.length - 1][0].toFixed(1)},${sy(0).toFixed(1)} L${pts[0][0].toFixed(1)},${sy(0).toFixed(1)} Z" fill="url(#${id}-${k})"/>`;
+    return `${area}<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"${s.dash ? ' stroke-dasharray="5 4"' : ""}/>`;
+  }).join("");
+  const step = (W - L - Rp) / Math.max(1, points.length - 1);
+  const hover = points.map((p, i) => {
+    const x = sx(i);
+    const tip = `${xFmt(p[xKey])}: ` + series.map(s => `${s.label} ${r1(p[s.key])}`).join(", ");
+    return `<g class="pt"><title>${esc(tip)}</title><rect class="hit" x="${x - step / 2}" y="${T}" width="${step}" height="${H - T - B}"/>
+      <line class="guide" x1="${x}" y1="${T}" x2="${x}" y2="${sy(0)}"/>
+      ${series.map(s => `<circle cx="${x.toFixed(1)}" cy="${sy(p[s.key]).toFixed(1)}" r="3.5" fill="${s.color}" stroke="#0B1739" stroke-width="2"/>`).join("")}</g>`;
+  }).join("");
+  return `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(series.map(s => s.label).join(" and "))}">
+    <defs>${defs}<clipPath id="${id}-c"><rect class="wipe" x="${L}" y="0" width="${W - L}" height="${H}"/></clipPath></defs>
+    ${grid}${xTicks}<g clip-path="url(#${id}-c)">${paths}</g>${hover}</svg>`;
+}
+
+function renderTradeoffs() {
+  const ds = R?.delay_sweep?.[state.topology];
+  const fp = R?.fp_sweep?.[state.topology];
+  if (!ds || !fp) {
+    $("#chart-delay").innerHTML = `<p class="empty">Run python -m sim.replay to generate the delay sweep.</p>`;
+    $("#chart-fp").innerHTML = `<p class="empty">Run python -m sim.replay to generate the false-positive sweep.</p>`;
+    return;
+  }
+  const best = ds.reduce((a, b) => b.bad_prevented > a.bad_prevented || (b.bad_prevented === a.bad_prevented && b.good_lost < a.good_lost) ? b : a);
+  const slow = ds[ds.length - 1];
+  const firstFp = fp.find(p => p.fp_rate > 0) || fp[0];
+  const peakFp = fp[fp.length - 1];
+  const rl = P.settings.rate_limit;
+  $("#chart-delay").innerHTML = `
+    <div class="card-head">
+      <div>
+        <h2 class="card-title">Operator delay vs Tier 3 benefit</h2>
+        <p class="card-sub">T0889 skip-a-step, ${esc(state.topology)} line, delay swept ${ds[0].operator_delay_s} to ${slow.operator_delay_s} s</p>
+      </div>
+      <span class="chip c-cyan">Most prevented at ${esc(best.operator_delay_s)} s</span>
+    </div>
+    <div class="stat-heads">
+      <div class="stat-head"><b>${esc(r1(best.bad_prevented))}</b><span>bad items prevented at ${esc(best.operator_delay_s)} s (${esc(r1(best.good_lost))} good lost)</span></div>
+      <div class="stat-head"><b>${esc(r1(slow.good_lost))}</b><span>good items lost at ${esc(slow.operator_delay_s)} s (${esc(r1(slow.bad_prevented))} bad prevented)</span></div>
+    </div>
+    ${areaChart(ds, "operator_delay_s", v => `${v}s`, [
+      { key: "bad_prevented", label: "Bad prevented", color: "#00C2FF" },
+      { key: "good_lost", label: "Good lost", color: "#CB3CFF", dash: true },
+    ])}
+    <div class="legend">
+      <span><i class="sw" style="background:var(--cyan)"></i>Bad items prevented</span>
+      <span><i class="sw" style="background:var(--purple)"></i>Good items lost to downtime</span>
+    </div>`;
+
+  $("#chart-fp").innerHTML = `
+    <div class="card-head">
+      <div>
+        <h2 class="card-title">Cost of false alerts</h2>
+        <p class="card-sub">Clean ${esc(state.topology)} line, detector false-positive rate 0 to ${Math.round(peakFp.fp_rate * 100)}% per tick</p>
+      </div>
+      ${rl ? `<span class="chip c-green">Rate limit ${esc(rl.max_actions)}/${esc(rl.per_seconds)}s per tier</span>` : ""}
+    </div>
+    <div class="stat-heads">
+      <div class="stat-head"><b>${esc(r1(firstFp.good_lost_limited))}</b><span>good lost at ${Math.round(firstFp.fp_rate * 100)}% false positives</span></div>
+      <div class="stat-head"><b>${esc(r1(peakFp.good_lost_unlimited - peakFp.good_lost_limited))}</b><span>good items the rate limit saves at ${Math.round(peakFp.fp_rate * 100)}% (${esc(r1(peakFp.rate_limited_events))} actions throttled)</span></div>
+    </div>
+    ${areaChart(fp, "fp_rate", v => `${Math.round(v * 100)}%`, [
+      { key: "good_lost_unlimited", label: "Rate limit off", color: "#FF5A65", dash: true },
+      { key: "good_lost_limited", label: "Rate limit on", color: "#14CA74" },
+    ])}
+    <div class="legend">
+      <span><i class="sw" style="background:var(--red)"></i>Good lost, rate limit off</span>
+      <span><i class="sw" style="background:var(--green)"></i>Good lost, rate limit on</span>
+    </div>`;
+
+  const ev = R?.evasion?.[state.topology];
+  if (!ev || !ev.length) {
+    $("#evasion-table").innerHTML = `<p class="empty">Run python -m sim.replay to generate adaptive evasion results.</p>`;
+  } else {
+    $("#evasion-table").innerHTML = `<table>
+      <thead><tr>
+        <th>White-box evasion attack</th><th class="num">Static isolated</th><th class="num">Hardened isolated</th>
+        <th class="num">Degraded (static)</th><th class="num">Degraded (hardened)</th><th class="num">Degraded prevented</th><th>Outcome</th>
+      </tr></thead>
+      <tbody>${ev.map(row => {
+        const closed = row.hardened_isolated_rate >= 0.9;
+        return `<tr>
+          <td><b>${esc(row.label)}</b></td>
+          <td class="num">${Math.round(row.static_isolated_rate * 100)}%</td>
+          <td class="num">${Math.round(row.hardened_isolated_rate * 100)}%</td>
+          <td class="num">${esc(r1(row.static_degraded))}</td>
+          <td class="num">${esc(r1(row.hardened_degraded))}</td>
+          <td class="num">${esc(r1(row.degraded_prevented))}</td>
+          <td><span class="chip dot ${closed ? "c-green" : "c-yellow"}">${closed ? "Closed" : "Duty-cycle bound"}</span></td>
+        </tr>`;
+      }).join("")}</tbody></table>`;
+  }
+}
+
+/* ---------- Replay timeline ---------- */
+async function renderRun() {
+  $("#seed").textContent = `Seed ${state.seed}`;
+  let run;
+  try { run = await get(`/api/run?attack=${state.attack}&seed=${state.seed}&delay=${state.delay}&topology=${state.topology}`); }
+  catch {
+    $("#track").innerHTML = "";
+    $("#events").innerHTML = `<p class="empty">No replay log for ${esc(state.topology)} / ${esc(state.attack)} / delay ${esc(state.delay)} s. Run python -m sim.replay.</p>`;
+    return;
+  }
+  const H = R?.horizon_s || 200;
+  const x = t => `${Math.min(98, Math.max(2, (t / H) * 96 + 2))}%`;
+  const [a, b] = run.window;
+  const key = run.events.filter(e => e.event !== "suppressed");
+  const sup = run.events.filter(e => e.event === "suppressed");
+  const color = e => e.event === "decision" ? (ACTION_COLOR[e.action] || "var(--ink-3)")
+    : e.event === "operator_confirmed" ? "var(--purple)"
+    : e.event === "contained" || e.event === "resolved" ? "var(--green)" : "var(--ink-3)";
+  const what = e => e.event === "decision"
+    ? `${ACTION_LABEL[e.action] || "No rule"} (T${e.tier}${e.escalated ? ", escalated" : ""}, inc #${e.incident_id})`
+    : `${CLASS_LABEL[e.incident_class] || e.incident_class || ""} (inc #${e.incident_id})`;
+  const ticks = [0, .2, .4, .6, .8, 1].map(f => Math.round(H * f));
+
+  $("#track").innerHTML = `
+    <div class="band" style="left:${x(a)};width:${((b - a) / H) * 96}%"><span>${a.toFixed(0)} to ${b.toFixed(0)} s</span></div>
+    <div class="lane" style="top:44px"></div>
+    <div class="lane" style="top:73px"></div>
+    ${sup.map(e => `<i class="sup" style="left:${x(e.t)}"></i>`).join("")}
+    ${key.map((e, i) => `<i class="mk${e.event === "contained" ? " ring" : ""}" style="left:${x(e.t)};--m-c:${color(e)};animation-delay:${200 + i * 50}ms" title="${esc(`${e.t.toFixed(1)}s ${EVENT_LABEL[e.event] || e.event}: ${what(e)}`)}"></i>`).join("")}
+    ${ticks.map(t => `<span class="tick" style="left:${x(t)}">${t}s</span>`).join("")}`;
+
+  $("#events").innerHTML = `<table>
+    <thead><tr><th class="num">Sim t</th><th>Event</th><th>Detail</th></tr></thead>
+    <tbody>
+      <tr><td class="num">${a.toFixed(1)}s</td><td><span class="chip dot c-red">Attack start</span></td><td class="wrap-cell">Ground-truth window ends at ${b.toFixed(1)}s</td></tr>
+      ${key.map(e => `<tr>
+        <td class="num">${e.t.toFixed(1)}s</td>
+        <td><span class="chip dot ${e.event === "resolved" || e.event === "contained" ? "c-green" : e.event === "operator_confirmed" ? "c-purple" : TIER_CHIP[e.tier] || "c-neutral"}">${esc(EVENT_LABEL[e.event] || e.event)}</span></td>
+        <td class="wrap-cell">${esc(what(e))}</td>
+      </tr>`).join("")}
+      <tr><td class="num">-</td><td><span class="chip c-neutral">${sup.length} suppressed</span></td><td class="wrap-cell">Repeat alerts absorbed by the open incident (lower tick lane)</td></tr>
+    </tbody></table>`;
+}
+
+/* ---------- Live receiver ---------- */
+async function refreshLive() {
+  const h = await get("/api/health").catch(() => ({ reachable: false }));
+  const cls = h.reachable ? "c-green" : "c-red";
+  const label = h.reachable ? "Receiver online" : "Receiver offline";
+  const auth = !h.reachable ? "" : h.mtls && h.sender_key_required ? "mTLS + X-Alert-Key"
+    : h.mtls ? "mTLS only" : h.sender_key_required ? "X-Alert-Key, no TLS" : "Open (local dev)";
+  $("#status").className = `chip dot ${cls}${h.reachable ? " pulse" : ""}`;
+  $("#status").textContent = label;
+  $("#receiver-side").innerHTML = `
+    <span class="chip dot ${cls}${h.reachable ? " pulse" : ""}" style="justify-self:start">${label}</span>
+    ${h.reachable ? `<dl>
+      <div><dt>Rules loaded</dt><dd>${esc(h.rules_loaded)}</dd></div>
+      <div><dt>Sender check</dt><dd>${esc(auth)}</dd></div>
+      ${h.policy_sha256 ? `<div><dt>Policy SHA-256</dt><dd class="mono" title="${esc(h.policy_sha256)}">${esc(h.policy_sha256.slice(0, 16))}…</dd></div>` : ""}
+    </dl>` : `<span style="color:var(--ink-3)">Start it with <span class="mono">docker compose up -d</span> or <span class="mono">uvicorn receiver.main:app</span></span>`}`;
+  $("#live-badges").innerHTML = h.reachable
+    ? `<span class="chip c-green">Rules: ${esc(h.rules_loaded)}</span><span class="chip ${h.sender_key_required ? "c-purple" : "c-yellow"}">${esc(auth)}</span>`
+    : `<span class="chip c-neutral">Offline, reading the file on disk</span>`;
+
+  const appr = h.reachable ? await get("/api/approvals").catch(() => []) : [];
+  $("#approvals-bar").innerHTML = appr.length ? `<table>
+    <thead><tr><th>Tier 3 Incident</th><th>Class</th><th>Subsystem</th><th>Status</th><th>Operator / Detail</th></tr></thead>
+    <tbody>${appr.slice(0, 5).map(a => {
+      const sc = a.status === "approved" ? "c-green" : a.status === "pending" ? "c-yellow" : a.status === "denied" ? "c-red" : "c-neutral";
+      return `<tr>
+        <td class="mono">#${esc(a.incident_id)} (${esc(a.technique || "-")})</td>
+        <td>${esc(CLASS_LABEL[a.incident_class] || a.incident_class || "-")}</td>
+        <td class="mono">${esc(a.subsystem || "-")}</td>
+        <td><span class="chip dot ${sc}">${esc(a.status)}</span></td>
+        <td class="wrap-cell">${esc(a.decided_by ? `${a.decided_by}${a.reason ? " (" + a.reason + ")" : ""}` : (a.reason || "awaiting scripts/operator_cli.py"))}</td>
+      </tr>`;
+    }).join("")}</tbody></table>` : "";
+
+  const rows = (await get("/api/log/live?last=25").catch(() => [])).reverse();
+  $("#live-log").innerHTML = rows.length ? `<table>
+    <thead><tr><th>Logged</th><th>Event</th><th>Alert ID</th><th>Class</th><th>Subsystem</th><th class="num">Confidence</th><th>Tier</th><th>Hash</th></tr></thead>
+    <tbody>${rows.map(r => {
+      const ev = r.event || "decision";
+      const c = ev === "rejected" ? "c-red" : ev === "startup" ? "c-purple" : ev === "suppressed" ? "c-neutral" : "c-green";
+      return `<tr>
+        <td class="mono">${esc(r.logged_at ? new Date(r.logged_at).toLocaleString([], { dateStyle: "short", timeStyle: "medium" }) : "")}</td>
+        <td><span class="chip dot ${c}">${esc(EVENT_LABEL[ev] || ev)}</span>${r.reason ? `<span class="sub">${esc(r.reason)}</span>` : ""}</td>
+        <td class="mono">${esc(r.alert_id || "-")}</td>
+        <td>${esc(CLASS_LABEL[r.incident_class] || r.incident_class || "-")}</td>
+        <td class="mono">${esc(r.affected_subsystem || "-")}</td>
+        <td class="num">${r.confidence != null ? esc(r.confidence) : "-"}</td>
+        <td>${r.tier == null ? "-" : `<span class="chip ${TIER_CHIP[r.tier] || "c-neutral"}">T${esc(r.tier)}</span>`}</td>
+        <td class="mono" style="color:var(--ink-3)" title="${esc(r.entry_hash || "written before the hash chain")}">${esc(r.entry_hash ? r.entry_hash.slice(0, 10) : "legacy")}</td>
+      </tr>`;
+    }).join("")}</tbody></table>` : `<p class="empty">No live alerts logged yet.</p>`;
+}
+
+/* highlight the nav entry for the section in view */
+function wireNav() {
+  const links = [...document.querySelectorAll(".nav-link")];
+  const sections = links.map(a => document.getElementById(a.getAttribute("href").slice(1)));
+  let queued = false;
+  const update = () => {
+    queued = false;
+    // last section whose top has passed under the sticky top bar; the bottom of the page counts as the last one
+    const atEnd = innerHeight + scrollY >= document.documentElement.scrollHeight - 4;
+    let i = atEnd ? sections.length - 1 : 0;
+    if (!atEnd) sections.forEach((s, k) => { if (s && s.getBoundingClientRect().top <= innerHeight * .35) i = k; });
+    links.forEach((a, k) => a.classList.toggle("active", k === i));
+  };
+  addEventListener("scroll", () => { if (!queued) { queued = true; requestAnimationFrame(update); } }, { passive: true });
+  update();
+}
+
+async function main() {
+  startBackground();
+  wireNav();
+  const [res, pol] = await Promise.all([
+    get("/api/results").catch(() => null),
+    get("/api/policy").catch(() => null),
+  ]);
+  R = res;
+  if (pol) { P = pol; renderPolicy(); }
+  else $("#rules").innerHTML = `<p class="empty">Policy could not be read.</p>`;
+  if (R) {
+    const delays = Object.keys(R.by_delay);
+    state.delay = delays.includes(String(P.settings.operator_delay)) ? String(P.settings.operator_delay) : delays[0];
+    const topos = R.by_topology ? Object.keys(R.by_topology) : ["single"];
+    segmented($("#topology"), topos.map(t => [t, t === "parallel" ? "Parallel (2 machines)" : "Single (Team B)"]), state.topology, v => {
+      state.topology = v; renderStats(false); renderResults(); renderRun();
+    });
+    segmented($("#delay"), delays.map(d => [d, `${d}s`]), state.delay, v => {
+      state.delay = v; renderResults(); renderRun();
+    });
+    const note = R.assumptions || R.provisional;
+    $("#assumptions").innerHTML = note ? `<div class="note-strip glass reveal"><b>Evaluation model:</b> ${esc(note)}</div>` : "";
+    renderStats(true);
+    renderResults();
+    renderCoverage();
+  } else {
+    renderStats(true);
+    renderCoverage();
+    renderBars();
+    renderTradeoffs();
+    renderTopologyDiagram();
+    $("#eval-table").innerHTML = `<p class="empty">No replay results yet. Run python -m sim.replay.</p>`;
+  }
+  const seeds = R?.seeds || [0];
+  segmented($("#tl-attack"), ATTACKS.map(([k, n]) => [k, n]), state.attack, v => { state.attack = v; renderRun(); });
+  const step = d => { state.seed = seeds[(seeds.indexOf(state.seed) + d + seeds.length) % seeds.length]; renderRun(); };
+  $("#seed-prev").onclick = () => step(-1);
+  $("#seed-next").onclick = () => step(1);
+  state.seed = seeds[0];
+  renderRun();
+  refreshLive();
+  setInterval(refreshLive, 5000);
+}
+main();
+</script>
+</body>
+</html>
