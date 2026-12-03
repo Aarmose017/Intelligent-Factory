@@ -1,0 +1,3 @@
+# Require review on policy table and policy validation logic so no single edit can silently change tiers.
+/policy/ @mamedli011 @Aarmose017
+/engine/policy.py @mamedli011 @Aarmose017

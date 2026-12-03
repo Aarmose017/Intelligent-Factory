@@ -17,8 +17,15 @@ def _utc_iso(s):
     return s  # kept as the string Team B sent, so the log shows exactly what arrived
 
 
-Text = Annotated[str, Field(strict=True, min_length=1)]
-Timestamp = Annotated[str, Field(strict=True), AfterValidator(_utc_iso)]
+def _no_control_chars(s):
+    if any(ord(c) < 32 or ord(c) == 127 for c in s):
+        raise ValueError("text fields cannot contain ASCII control characters")
+    return s
+
+
+Text = Annotated[str, Field(strict=True, min_length=1, max_length=128), AfterValidator(_no_control_chars)]
+SafeOptionalText = Annotated[str, Field(strict=True, max_length=256), AfterValidator(_no_control_chars)]
+Timestamp = Annotated[str, Field(strict=True, max_length=64), AfterValidator(_utc_iso)]
 
 
 class Alert(BaseModel):
@@ -31,3 +38,9 @@ class Alert(BaseModel):
     incident_class: Text
     confidence: Annotated[float, Field(strict=True, ge=0, le=1)]  # strict: no "0.8" strings, no true/false
     affected_subsystem: Text
+
+
+class ApprovalDecision(BaseModel):
+    decision: Literal["approve", "deny"]
+    operator: Text = "operator"
+    reason: SafeOptionalText = ""

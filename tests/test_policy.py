@@ -39,7 +39,7 @@ def test_confidence_exactly_at_a_threshold_counts_as_meeting_it():
 
 
 def test_every_rule_names_an_attack_technique():
-    assert all(re.fullmatch(r"T\d{4}", r["technique"]) for r in RULES)
+    assert all(re.fullmatch(r"T\d{4}(\.\d{3})?", r["technique"]) for r in RULES)
 
 
 def test_settings_hold_the_agreed_limits():
@@ -72,3 +72,18 @@ def test_below_all_thresholds_matches_nothing():
 def test_unknown_class_matches_nothing():
     alert = {"incident_class": "not_a_class", "confidence": 0.9}
     assert pick_tier(alert, RULES) is None
+
+
+@pytest.mark.parametrize("old, new, message", [
+    ("correlation_window: 10", "correlation_window: 0", "correlation_window"),
+    ("operator_delay: 5", "operator_delay: -1", "operator_delay"),
+    ("max_actions: 2", "max_actions: 0", "max_actions"),
+    ("max_alert_age_s: null", "max_alert_age_s: -10", "max_alert_age_s"),
+    ("unmatched_tier: 1", "unmatched_tier: 3", "unmatched_tier"),   # never stop the line on an alert with no rule
+    ("unmatched_tier: 1", "unmatched_tier: true", "unmatched_tier"),
+])
+def test_broken_settings_fail_at_load_with_a_readable_error(tmp_path, old, new, message):
+    good = pathlib.Path(policy.DEFAULT_PATH).read_text(encoding="utf-8")
+    (tmp_path / "policy.yaml").write_text(good.replace(old, new, 1), encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        policy.load_settings(tmp_path / "policy.yaml")

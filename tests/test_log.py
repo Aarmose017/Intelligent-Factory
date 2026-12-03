@@ -29,14 +29,20 @@ def log_file(tmp_path, monkeypatch):
 
 @pytest.fixture
 def client(log_file, monkeypatch):
-    # A fresh Responder per test, so incidents from one test cannot correlate with the next one's alerts.
+    # A fresh Responder and in-memory StateStore per test, so tests never leak state across runs or disk.
     from engine.policy import load_settings
     from engine.respond import Responder
+    from engine.store import StateStore
     from receiver import main
 
-    monkeypatch.setattr(main, "RESPONDER", Responder(main.RULES, load_settings()))
+    store = StateStore(":memory:")
+    monkeypatch.setattr(main, "STORE", store)
+    monkeypatch.setattr(main, "RESPONDER", Responder(main.RULES, load_settings(), policy_sha256=main.POLICY_SHA256,
+                                                     store=store, composite_rules=main.COMPOSITE_RULES))
     monkeypatch.setattr(main, "SEEN", {})  # alert_ids from earlier tests would count as repeats
     monkeypatch.setattr(main, "KEY", None)
+    monkeypatch.setattr(main, "OPERATOR_KEY", None)
+    monkeypatch.setattr(main, "VIEWER_KEY", None)
     return TestClient(main.app)
 
 
@@ -160,12 +166,11 @@ def test_receiver_records_received_at_and_decision_time(client, log_file):
 
 
 def test_receiver_logs_unmatched_alert(client, log_file):
-    # An unknown class is not a schema error. What no-match should do is still a team
-    # decision, this just makes sure the line is written either way.
+    # An unknown class is not a schema error. It gets the policy's unmatched_tier (1, alert operator).
     r = client.post("/alert", json={**ALERT, "incident_class": "not_a_class"})
-    assert r.json() == {"decision": "no_rule_matched", "incident_id": 1}
+    assert r.json() == {"decision": "no_rule_matched", "tier": 1, "incident_id": 1}
     entry = read_lines(log_file)[0]
-    assert entry["rule"] is None and entry["tier"] is None
+    assert entry["rule"] is None and entry["tier"] == 1 and entry["action"] == "alert_operator"
 
 
 def test_nan_inside_a_list_still_gives_valid_json(log_file):
@@ -175,21 +180,22 @@ def test_nan_inside_a_list_still_gives_valid_json(log_file):
 
 def test_health_reports_the_rules_and_policy_it_loaded(client):
     import hashlib
-    from engine.policy import DEFAULT_PATH
+    from engine.policy import DEFAULT_PATH, load_policy
 
     expected = hashlib.sha256(pathlib.Path(DEFAULT_PATH).read_bytes()).hexdigest()
-    assert client.get("/health").json() == {"status": "ok", "rules_loaded": 3, "policy_sha256": expected,
-                                            "sender_key_required": False}
+    assert client.get("/health").json() == {"status": "ok", "rules_loaded": len(load_policy()),
+                                            "policy_sha256": expected, "sender_key_required": False}
 
 
 def test_startup_logs_which_policy_is_in_force(client, log_file):
+    from engine.policy import load_policy
     from receiver.main import POLICY_SHA256, app
 
     with TestClient(app):  # entering runs the startup step, like uvicorn does
         pass
     entry = read_lines(log_file)[0]
     assert entry["event"] == "startup" and entry["policy_sha256"] == POLICY_SHA256
-    assert entry["rules_loaded"] == 3 and entry["sender_key_required"] is False
+    assert entry["rules_loaded"] == len(load_policy()) and entry["sender_key_required"] is False
 
 
 def test_a_repeated_alert_id_is_rejected(client, log_file):
@@ -381,8 +387,76 @@ def test_live_alerts_escalate_one_incident(client, log_file):
 
 
 def test_live_disruptive_actions_are_rate_limited(client, log_file):
-    # policy: at most 2 tier 2 or 3 actions per 60 seconds, extra ones drop to tier 1.
+    # policy: at most 2 tier 2 actions per 60 seconds, extra ones drop to tier 1.
     tiers = [client.post("/alert", json={**ALERT, "alert_id": f"a{i}", "affected_subsystem": f"M{i}"}).json()["tier"]
              for i in range(3)]
     assert tiers == [2, 2, 1]
     assert read_lines(log_file)[2]["reason"] == "rate_limited"
+
+
+def test_hash_chain_verifies_across_restart_and_detects_tampering_or_deletion(log_file):
+    # Simulate two pre-chain legacy demo lines, then chained entries, then a process restart.
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    log_file.write_text('{"alert_id": "legacy-1"}\n', encoding="utf-8")
+    for i in range(3):
+        log.write({**ALERT, "alert_id": f"c{i}"}, RULE, log.now())
+    log._chain_state.clear()  # simulate receiver restart: next write must resume from disk tail
+    log.write({**ALERT, "alert_id": "c3"}, RULE, log.now())
+
+    ok, checked, legacy, err = log.verify_chain(log_file)
+    assert ok and checked == 4 and legacy == 1 and err is None
+
+    # Tampering with 1 character breaks entry_hash verification on the exact line.
+    raw = log_file.read_text(encoding="utf-8").splitlines()
+    tampered = log_file.parent / "tampered.jsonl"
+    tampered.write_text("\n".join([raw[0], raw[1], raw[2].replace('"c1"', '"c9"'), raw[3], raw[4]]) + "\n",
+                        encoding="utf-8")
+    ok, _, _, err = log.verify_chain(tampered)
+    assert not ok and "line 3" in err and "tampered" in err
+
+    # Deleting a middle line breaks prev_hash continuity on the following line.
+    deleted = log_file.parent / "deleted.jsonl"
+    deleted.write_text("\n".join([raw[0], raw[1], raw[3], raw[4]]) + "\n", encoding="utf-8")
+    ok, _, _, err = log.verify_chain(deleted)
+    assert not ok and "line 3" in err and "broken prev_hash" in err
+
+
+def test_receiver_rejects_oversized_body_and_overlong_text(client, log_file):
+    big = {**ALERT, "alert_id": "big1", "padding": "x" * 20_000}
+    assert client.post("/alert", json=big).status_code == 413
+    assert read_lines(log_file)[0]["reason"] == "request body too large"
+    long_id = {**ALERT, "alert_id": "a" * 200}
+    assert client.post("/alert", json=long_id).status_code == 422
+
+
+def test_receiver_rejects_future_dated_timestamp(client, log_file, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from receiver import main
+
+    monkeypatch.setattr(main, "SETTINGS", {**main.SETTINGS, "max_alert_age_s": 60})
+    future = (datetime.now(timezone.utc) + timedelta(seconds=120)).isoformat()
+    r = client.post("/alert", json={**ALERT, "alert_id": "fut1", "emitted_at": future})
+    assert r.status_code == 422
+    assert read_lines(log_file)[0]["reason"] == "alert timestamp is in the future"
+
+
+def test_live_decisions_include_policy_sha256(client, log_file):
+    from receiver import main
+
+    assert client.post("/alert", json=ALERT).status_code == 200
+    assert read_lines(log_file)[0]["policy_sha256"] == main.POLICY_SHA256
+
+
+def test_startup_security_enforces_expected_policy_hash_and_require_auth(monkeypatch):
+    from receiver import main
+
+    monkeypatch.setenv("EXPECTED_POLICY_SHA256", "0" * 64)
+    with pytest.raises(RuntimeError, match="policy sha256 mismatch"):
+        main.verify_startup_security()
+    monkeypatch.setenv("EXPECTED_POLICY_SHA256", main.POLICY_SHA256)
+    monkeypatch.setenv("REQUIRE_AUTH", "1")
+    monkeypatch.setattr(main, "KEY", None)
+    with pytest.raises(RuntimeError, match="REQUIRE_AUTH=1"):
+        main.verify_startup_security()
+    monkeypatch.setattr(main, "KEY", "s3cret")
+    main.verify_startup_security()

@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+.git/
+.pytest_cache/
+.claude/
+CLAUDE.md
+SEMESTER-PLAN.md
+SPRINT2-NOTES.md
+certs/
+handoff/
+logs/*
+!logs/.gitkeep
+*.rar
+*.zip
+*.bundle

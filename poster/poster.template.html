@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Intelligent Factory: Answering the Attack</title>
+<style>
+@font-face { font-family: "Source Sans Pro"; src: url("SourceSansPro-Light.ttf"); font-weight: 300; }
+@font-face { font-family: "Source Sans Pro"; src: url("SourceSansPro-Regular.ttf"); font-weight: 400; }
+@font-face { font-family: "Source Sans Pro"; src: url("SourceSansPro-It.ttf"); font-weight: 400; font-style: italic; }
+@font-face { font-family: "Source Sans Pro"; src: url("SourceSansPro-Semibold.ttf"); font-weight: 600; }
+@font-face { font-family: "Source Sans Pro"; src: url("SourceSansPro-Bold.ttf"); font-weight: 700; }
+@page { size: 36in 48in; margin: 0; }
+:root { --navy: #081E3F; --gold: #B6862C; --ink: #1F2329; --muted: #555B66; --rule: #CDD1D8; --bad: #A93A3A; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #FFFFFF; }
+body { width: 36in; height: 48in; font-family: "Source Sans Pro", "Segoe UI", Arial, sans-serif; color: var(--ink);
+       font-size: 30pt; line-height: 1.28; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.page { position: relative; width: 36in; height: 48in; padding: .8in 1in 0; overflow: hidden; }
+
+header { display: grid; grid-template-columns: auto 1fr; align-items: start; }
+header img { height: 1.5in; }
+.tag { justify-self: end; text-align: right; font-size: 30pt; line-height: 1.2; color: var(--muted); }
+.tag b { display: block; font-weight: 600; color: var(--navy); letter-spacing: .12em; text-transform: uppercase; }
+h1 { grid-column: 1 / -1; margin: .34in 0 0; font-size: 104pt; line-height: 1.04; font-weight: 600; color: var(--navy);
+     letter-spacing: -.01em; }
+.who { grid-column: 1 / -1; margin: .14in 0 0; font-size: 30pt; color: var(--muted); }
+.who b { color: var(--ink); font-weight: 600; }
+.rule { height: 4px; background: var(--navy); margin: .32in 0 .42in; }
+
+.grid { display: grid; grid-template-columns: 11in minmax(0, 1fr); column-gap: .8in; height: 38.1in; }
+svg { display: block; width: 100%; height: auto; }
+.col { display: flex; flex-direction: column; gap: .5in; }
+.col:first-child { justify-content: space-between; }
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: .7in; flex: 1; }
+
+section { border-top: 2px solid var(--navy); padding-top: .2in; }
+h2 { margin: 0 0 .16in; font-size: 62pt; line-height: 1.05; font-weight: 600; color: var(--navy); letter-spacing: -.005em; }
+h2 small { display: block; margin-top: .06in; font-size: 30pt; font-weight: 400; color: var(--muted); letter-spacing: 0; }
+h3 { margin: .2in 0 .04in; font-size: 32pt; font-weight: 600; color: var(--navy); }
+p { margin: 0 0 .12in; }
+ul, ol { margin: 0; padding-left: .5in; }
+li { margin: 0 0 .08in; }
+li::marker { color: var(--muted); }
+b { font-weight: 600; }
+figure { margin: 0; }
+figcaption { margin-top: .12in; font-size: 28pt; color: var(--muted); line-height: 1.22; }
+figcaption b { color: var(--ink); }
+.cite { color: var(--muted); }
+
+.tiers { border-collapse: collapse; margin: .06in 0 .2in; }
+.tiers td { padding: .05in .3in .05in 0; border-bottom: 1px solid var(--rule); }
+.tiers td:first-child { font-weight: 600; color: var(--navy); }
+.dec li { margin-bottom: .12in; }
+.dec li::marker { color: var(--navy); font-weight: 600; }
+
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); margin: .1in 0 .34in; }
+.stat { padding: 0 .3in; border-left: 1px solid var(--rule); }
+.stat:first-child { padding-left: 0; border-left: 0; }
+.stat b { display: block; font-size: 64pt; line-height: 1.05; color: var(--navy); font-weight: 600; }
+.stat span { display: block; font-size: 28pt; color: var(--muted); line-height: 1.18; margin-top: .04in; }
+.figs { display: grid; grid-template-columns: 13fr 9fr; gap: .6in; }
+.note { margin: .3in 0 0; }
+.note2 { margin: .14in 0 0; }
+
+.shot { width: 100%; display: block; }
+.term { background: #F3F4F6; color: var(--ink); padding: .2in .26in; font-family: Consolas, monospace;
+        font-size: 28pt; line-height: 1.22; white-space: pre-wrap; margin: 0; }
+.term .p { color: var(--navy); } .term .ok { color: #2E6B4C; } .term .bad { color: var(--bad); font-weight: 700; } .term .c { color: var(--muted); }
+.demo figure + figure { margin-top: .26in; }
+
+.matrix .ylab { grid-column: 1; grid-row: 1 / 4; writing-mode: vertical-rl; transform: rotate(180deg); text-align: center;
+                font-size: 28pt; color: var(--muted); }
+.matrix { display: grid; grid-template-columns: .5in .7in repeat(3, 1fr); grid-template-rows: repeat(3, 1.45in) auto; gap: 4px;
+          margin: .06in 0 0; }
+.matrix .ax { font-size: 28pt; color: var(--muted); display: grid; place-items: center; text-align: center; }
+.cell { display: grid; place-items: center; font-weight: 600; font-size: 30pt; color: var(--ink); text-align: center; line-height: 1.05; }
+.lo { background: #E1ECE4; } .md { background: #F3E6C8; } .hi { background: #EFD2CE; }
+.cell i { font-style: normal; font-weight: 400; font-size: 28pt; color: var(--muted); }
+.risks { width: 100%; border-collapse: collapse; margin: .24in 0 .26in; }
+.risks td { padding: .1in .12in .1in 0; vertical-align: top; border-top: 1px solid var(--rule); }
+.risks td:first-child { font-weight: 600; color: var(--navy); white-space: nowrap; }
+.risks td:nth-child(2) { white-space: nowrap; font-weight: 600; }
+.risks .s6 { color: var(--bad); } .risks .s4 { color: #8A6210; } .risks .s3 { color: #3E6B4A; }
+
+.people p { margin: 0 0 .06in; }
+.refs { position: absolute; left: 1in; width: 30.6in; bottom: 1.25in; font-size: 25pt; line-height: 1.22; color: var(--ink);
+        border-top: 1px solid var(--rule); padding-top: .14in; }
+.refs h4 { margin: 0 0 .06in; font-size: 30pt; font-weight: 600; color: var(--navy); }
+.refs ol { margin: 0; padding: 0; list-style: none; columns: 2; column-gap: .6in; }
+.refs li { margin: 0 0 .03in; break-inside: avoid; }
+
+footer { position: absolute; left: 0; right: 0; bottom: .32in; text-align: center; font-size: 24pt; color: var(--muted); line-height: 1.25; }
+footer b { color: var(--navy); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <img src="fiu.png" alt="FIU Knight Foundation School of Computing and Information Sciences">
+  <div class="tag"><b>Cybersecurity</b>Capstone 2, Fall 2026</div>
+  <h1>Intelligent Factory: Answering the Attack</h1>
+  <p class="who">Team A, response layer · <b>Aykhan Mammadli</b> (lead), Joshua Aranzazu, Aaron Jeloni Moseley, Juan Carlos Perez Ojea · Product Owner: Mohammed Al Duniawi · Instructor: Prof. Masoud Sadjadi</p>
+</header>
+<div class="rule"></div>
+
+<div class="grid">
+  <div class="col">
+    <section>
+      <h2>Problem</h2>
+      <ul>
+        <li>A factory line is a physical process run by software. Attacks show up as odd process behaviour <span class="cite">[1]</span>.</li>
+        <li>Detection is half the job. Someone still has to respond, fast and the same way every time.</li>
+        <li>Stopping on every alert loses production. Doing nothing ships bad product.</li>
+        <li>The response is a target too: fake alerts, edited rules, erased logs.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>Stakeholders &amp; Requirements</h2>
+      <p><b>For:</b> Product Owner Mohammed Al Duniawi, Sponsor Dr. Ruimin Sun (FIU KFSCIS), line operators, and Team B, who build the detector.</p>
+      <h3>Functional</h3>
+      <ul>
+        <li>Accept alerts over HTTP (mTLS in Docker), reject bad ones.</li>
+        <li>Group alerts into incidents.</li>
+        <li>Pick a tier from a YAML policy.</li>
+        <li>Isolate a machine or stop the line safely.</li>
+        <li>Restart only after a precondition check.</li>
+      </ul>
+      <h3>Non-functional</h3>
+      <ul>
+        <li>Same seed, same result.</li>
+        <li>Decide inside one 0.8 s item cycle.</li>
+        <li>Tamper-evident log of every action.</li>
+        <li>Synthetic data only.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>Our Solution</h2>
+      <p>Alerts are grouped into incidents. An incident gets one action per tier, and a later alert can only move it up.</p>
+      <table class="tiers">
+        <tr><td>Tier 0</td><td>log only</td></tr>
+        <tr><td>Tier 1</td><td>alert the operator</td></tr>
+        <tr><td>Tier 2</td><td>isolate one machine</td></tr>
+        <tr><td>Tier 3</td><td>safe state, operator confirms</td></tr>
+      </table>
+      <ol class="dec">
+        <li><b>Policy is the threat analysis.</b> Each rule names its ATT&amp;CK technique, so coverage comes from the file the engine runs.</li>
+        <li><b>Act on the process, not the network.</b> That is where the attack shows.</li>
+        <li><b>In replays the operator is a fixed delay,</b> so runs repeat exactly. Live, an operator approves with a separate key.</li>
+      </ol>
+    </section>
+
+    <section>
+      <h2>What's Next</h2>
+      <ul>
+        <li>Run against Team B's detector once it sends alerts.</li>
+        <li>Add actions for the 13 techniques without one.</li>
+        <li>Try tier 1 for shutdown instead of isolating.</li>
+        <li>Copy the log to write-once storage off the host.</li>
+      </ul>
+    </section>
+
+    <section class="people">
+      <h2>People &amp; Acknowledgments</h2>
+      <p><b>Team Leader:</b> Aykhan Mammadli</p>
+      <p><b>Team Members:</b> Aykhan Mammadli, Joshua Aranzazu, Aaron Jeloni Moseley, Juan Carlos Perez Ojea</p>
+      <p><b>Product Owner:</b> Mohammed Al Duniawi (FIU KFSCIS)</p>
+      <p><b>Sponsor:</b> Dr. Ruimin Sun (FIU KFSCIS)</p>
+      <p><b>Acknowledgments:</b> Dr. Ruimin Sun, Mohammed Al Duniawi, Team B, and the KFSCIS Capstone Program, Prof. Masoud Sadjadi.</p>
+    </section>
+  </div>
+
+  <div class="col">
+    <section>
+      <h2>Architecture</h2>
+      <figure>
+        %ARCH%
+        <figcaption><b>Figure 1.</b> Top: the live path from line to action and back. Gold: how we test it. Every decision lands in the hash-chained log.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>Results &amp; Evaluation <small>5 attacks × 10 seeds, layer on vs off</small></h2>
+      <div class="stats">
+        <div class="stat"><b>%REC%</b><span>recovery, every attack we act on</span></div>
+        <div class="stat"><b>%DRIFT_DEG%</b><span>degraded items, drift</span></div>
+        <div class="stat"><b>%SKIP_BAD%</b><span>bad items, skip a step</span></div>
+        <div class="stat"><b>&lt; 20 ms</b><span>p99 decision, 200 live alerts</span></div>
+      </div>
+      <div class="figs">
+        <figure>%FIG2%<figcaption><b>Figure 2.</b> Output per run, single line, 5 s operator delay. Solid: layer on. Faded: off. Dashed: clean run.</figcaption></figure>
+        <figure>%FIG3%<figcaption><b>Figure 3.</b> Skip a step (T0889). Past 15 s, at most 1 bad item saved; good lost keeps rising.</figcaption></figure>
+      </div>
+      <p class="note"><b>Also tested.</b> On the two-machine line, isolating the drifting machine keeps %PAR%. We wrote attacks to slip under the policy, then added two rules that combine alerts. They catch %EVA%; a drift that pulses on and off still gets through.</p>
+      <p class="note2"><b>Where it costs us.</b> Shutdown loses %SHUT_LOSS% good items with the layer on: isolating a stalled machine stops the single line longer than the attack does. %FP1% Alerts come from our stand-in detector, not Team B's yet. 282 automated tests pass.</p>
+    </section>
+
+    <div class="pair">
+      <section class="demo">
+        <h2>Demo &amp; Screenshots</h2>
+        <figure><img class="shot" src="shot_mix.png" alt="Dashboard output mix panel"><figcaption><b>Figure 4.</b> Our dashboard, read from the replay results.</figcaption></figure>
+        <figure><img class="shot" src="shot_tail.png" alt="Single run replay timeline"><figcaption><b>Figure 5.</b> One drift run: alert at 41 s, isolate at 47 s.</figcaption></figure>
+        <figure><pre class="term"><span class="p">$ python -m sim.scenario drift parallel</span>
+incident 1 sensor_drift T0836 tier 2 resolved
+<span class="p">$ python scripts/verify_log.py scn.jsonl</span>
+<span class="ok">OK: 56 hash-chained entries verified</span>
+<span class="c"># edit line 6: isolate → log_only</span>
+<span class="bad">TAMPER DETECTED: line 6: tampered entry_hash</span></pre>
+          <figcaption><b>Figure 6.</b> Real terminal output, shortened.</figcaption></figure>
+      </section>
+
+      <section>
+        <h2>Security &amp; Risk (SO6)</h2>
+        <div class="matrix">
+          <div class="ylab">Likelihood</div>
+          <div class="ax">L3</div><div class="cell md"><i>3</i></div><div class="cell hi">R6</div><div class="cell hi">R1 R4</div>
+          <div class="ax">L2</div><div class="cell lo"><i>2</i></div><div class="cell md">R5</div><div class="cell hi">R2 R3</div>
+          <div class="ax">L1</div><div class="cell lo"><i>1</i></div><div class="cell lo"><i>2</i></div><div class="cell md"><i>3</i></div>
+          <div class="ax"></div><div class="ax"></div><div class="ax">Impact 1</div><div class="ax">2</div><div class="ax">3</div>
+        </div>
+        <figcaption><b>Figure 7.</b> Risk before controls, likelihood × impact <span class="cite">[5]</span>. Likelihood: access needed, or ATT&amp;CK uses <span class="cite">[1]</span>. Impact: output lost in replay. Table: before → after.</figcaption>
+        <table class="risks">
+          <tr><td>R1</td><td class="s3">9→3</td><td>Fake alerts stop the line → mTLS, key, rate limit</td></tr>
+          <tr><td>R2</td><td class="s3">6→3</td><td>Policy edited → review, read-only, hash pin</td></tr>
+          <tr><td>R3</td><td class="s4">6→4</td><td>Skip a step → T3 safe state, live probe</td></tr>
+          <tr><td>R4</td><td class="s6">9→6</td><td>Drift, brute I/O → T2 isolate, precondition</td></tr>
+          <tr><td>R5</td><td class="s4">4→4</td><td>Log edited → SHA-256 chain <span class="cite">[6]</span>; no off-host copy</td></tr>
+          <tr><td>R6</td><td class="s3">6→2</td><td>Layer killed → watchdog, fails open</td></tr>
+        </table>
+        <ul>
+          <li><b>Privacy:</b> synthetic data only, no personal or plant data.</li>
+          <li><b>Ethics:</b> tier 3 never runs unconfirmed: a fixed delay in replays, live an operator key the detector lacks.</li>
+          <li><b>Legal:</b> secrets stay out of the repo; direct dependencies under MIT and BSD, typefaces under OFL <span class="cite">[7]</span>.</li>
+        </ul>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="refs">
+  <h4>References</h4>
+  <ol>
+    <li>[1] MITRE. 2026. ATT&amp;CK for ICS, v19. attack.mitre.org/matrices/ics</li>
+    <li>[2] FactorySimPy. 2025. FactorySimPy 0.1.0b3. github.com/FactorySimPy/FactorySimPy</li>
+    <li>[3] Team SimPy. 2026. SimPy 4.1.2. simpy.readthedocs.io</li>
+    <li>[4] S. Ramírez. 2026. FastAPI 0.143. fastapi.tiangolo.com</li>
+    <li>[5] NIST. 2012. Guide for Conducting Risk Assessments. SP 800-30 Rev. 1.</li>
+    <li>[6] NIST. 2015. Secure Hash Standard. FIPS 180-4.</li>
+    <li>[7] GitHub. Mona Sans typeface (SIL OFL 1.1). Adobe. Source Sans Pro typeface (SIL OFL 1.1).</li>
+  </ol>
+</div>
+
+<footer><b>Dr. Masoud Sadjadi, Ph.D. — Professor of Capstone 2 · Questions, comments, or follow-up: sadjadi@fiu.edu</b><br>
+FIU Knight Foundation School of Computing &amp; Information Sciences · Capstone Program · capstone.cs.fiu.edu</footer>
+</div>
+</body>
+</html>
