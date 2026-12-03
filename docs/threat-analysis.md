@@ -145,8 +145,10 @@ Observable in process data? partly. A gap in samples is easy to see. A frozen va
 is visible only if that signal normally varies.
 
 In scope because: It is the plain version of hiding an attack, and the .001 case is
-a direct test of our own layer. The watchdog in build step 9 is supposed to catch an
-action that did not execute.
+a direct test of our own layer. In simulation, containment verification (`drained()`,
+`at_baseline()` and the post-resume live probe) checks whether our action took effect;
+`receiver/watchdog.py` checks response-layer process liveness (`/health`, fail-open)
+rather than line-level command execution.
 
 **Unsure:** same dependency on a telemetry layer as T1692.002.
 
@@ -179,11 +181,10 @@ discrete line and the easiest to tie to production loss. It is also the case whe
 a false positive is most likely, since machines stop for normal reasons too, so it
 feeds the cost of wrong responses measurement.
 
-**Unsure:** FactorySimPy has machine states but no breakdowns, so we implement this
-ourselves. Shutdown and restart both work now: our isolate action claims every worker
-slot of the machine and releasing them restarts it (environment notes, trap 3). An
-attack injecting T0816 could use the same mechanism, but it is not built as an attack
-yet.
+**Implemented:** FactorySimPy has machine states but no built-in breakdowns, so
+we implement this ourselves. Both shutdown (`device_shutdown` in `sim/attacks.py`,
+evaluated in `docs/sprint4-results.md`) and isolation claim every worker slot of
+the machine and release them on recovery (environment notes, trap 3).
 
 ### T0889 Modify Program
 Tactic: Persistence
@@ -351,8 +352,10 @@ in the process.
 Observable in process data? partly. It is only visible if we check the process
 after our own action, not just log that we sent it.
 
-In scope because: It tests our own layer directly. The watchdog (build step 9) and
-the precondition check before return to normal (step 8) are there for this case.
+In scope because: It tests our own layer directly. In simulation, the containment checks
+and the precondition check before return to normal (including the Tier 3 live probe) catch
+deviations that persist after our action. `receiver/watchdog.py` covers response-layer
+process availability (`/health`), not live command execution on a remote line.
 
 ### T0827 Loss of Control
 Tactic: Impact
@@ -473,18 +476,18 @@ Some also fall under the network layer exclusions.
 The policy table matches on `incident_class`, which is what Team B emits. Team B
 cannot tell which technique caused an alert, only what the process did. So the
 mapping goes technique to the signature it leaves to the incident class.
-`policy.yaml` has two classes, and since Sprint 3 its `technique` field holds the
-ATT&CK ID (T0836, T0889), so coverage is counted straight from the file: 2 of the
-18 techniques here have an action.
+`policy.yaml` has five incident classes mapped to ATT&CK IDs (T0836, T0889, T0806,
+T0816 and T1692.002), so coverage is counted straight from the file: 5 of the
+18 techniques here (and 5 of the 8 core techniques) have an action.
 
 | Technique | Signature | Current class |
 |---|---|---|
 | T0836 | step change in cycle time, buffer level, arrival rate | `sensor_drift` (name does not really fit) |
 | T1692.001 | machine idle with input waiting | none yet |
-| T1692.002 | reported values that contradict each other | `sensor_drift` maybe |
+| T1692.002 | reported values that contradict each other | `telemetry_spoof` |
 | T1691.002 | missing or frozen telemetry | none yet |
-| T0806 | oscillating cycle time or machine state | none yet |
-| T0816 | machine throughput drops to zero for a period | none yet |
+| T0806 | oscillating cycle time or machine state | `io_oscillation` |
+| T0816 | machine throughput drops to zero for a period | `unexpected_stoppage` |
 | T0889 | items out of order or skipping a step | `sequence_violation` |
 | T0831, T0828 | outcomes, see above | n/a |
 | T0821 | periodic timing pattern, one branch starved | `sequence_violation` maybe |
@@ -492,7 +495,7 @@ ATT&CK ID (T0836, T0889), so coverage is counted straight from the file: 2 of th
 | T0832 | same as T1692.002 | same as T1692.002 |
 | T0815 | short telemetry gap | none yet |
 | T0829 | telemetry gone for longer than a threshold | none yet |
-| T0813, T0827 | our action sent but the process does not change | none, our watchdog catches it, not Team B |
+| T0813, T0827 | our action sent but the process does not change | containment checks and live probe in simulation |
 | T0826 | Sink count stops | none yet |
 | T0880, T0879 | not modelled | n/a |
 

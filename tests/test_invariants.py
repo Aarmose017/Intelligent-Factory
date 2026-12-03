@@ -10,7 +10,8 @@ import pytest
 from actions.line import LineControl
 from engine.policy import load_policy, load_settings
 from engine.respond import Responder
-from sim.attacks import drift, skip_step
+from engine.schema import Alert
+from sim.attacks import brute_force_io, device_shutdown, drift, skip_step, spoof_report
 from sim.detector import detector
 from sim.line import build, quiet
 
@@ -21,7 +22,7 @@ REGRESSION_SEEDS = [42, 58, 229, 313, 318, 361]
 
 
 def check_invariants(log, responder, seed):
-    """The rules from CLAUDE.md and the Sprint 3 cards, checked against what actually happened."""
+    """Core response-layer invariants checked against the actual event log."""
     where = f"seed {seed}"
     decisions = [e for e in log if e["event"] == "decision"]
     for inc in responder.incidents.all:
@@ -40,11 +41,12 @@ def check_invariants(log, responder, seed):
             # approx: fractional alert times give 5.000000000000002, which is float rounding, not a bug
             assert confirmed and confirmed[0] - d["t"] == pytest.approx(SETTINGS["operator_delay"]), \
                 f"{where}: tier 3 without the operator delay"
-    disruptive = [e["t"] for e in decisions if (e["tier"] or 0) >= 2]
     limit = SETTINGS["rate_limit"]
-    for t in disruptive:
-        window = [u for u in disruptive if t <= u < t + limit["per_seconds"]]
-        assert len(window) <= limit["max_actions"], f"{where}: rate limit broken {window}"
+    for tier in (2, 3):
+        disruptive = [e["t"] for e in decisions if e.get("tier") == tier]
+        for t in disruptive:
+            window = [u for u in disruptive if t <= u < t + limit["per_seconds"]]
+            assert len(window) <= limit["max_actions"], f"{where}: tier {tier} rate limit broken {window}"
     machines = responder.control.machines if responder.control else {}
     for d in decisions:
         if d["action"] == "isolate" and responder.control:
@@ -63,7 +65,8 @@ def test_random_attack_schedules_keep_every_rule(seed, events):
     rng = random.Random(seed)
     env, nodes = build(seed)
     labels = []
-    responder = Responder(load_policy(), SETTINGS, env, LineControl(env, nodes))
+    control = LineControl(env, nodes)
+    responder = Responder(load_policy(), SETTINGS, env, control)
     ends = []
     for _ in range(rng.randint(1, 3)):
         start, length = rng.uniform(5, 120), rng.uniform(5, 60)
@@ -72,7 +75,8 @@ def test_random_attack_schedules_keep_every_rule(seed, events):
             env.process(drift(env, labels, nodes["MACHINE1"], start, start + length))
         else:
             env.process(skip_step(env, labels, nodes["BUF1"], nodes["BUF2"], "MACHINE1", start, start + length))
-    env.process(detector(env, nodes, lambda a: responder.handle(a, env.now)))
+    env.process(detector(env, nodes, lambda a: responder.handle(a, env.now),
+                         authorized_stops=lambda: control.held.keys()))
     with quiet():
         env.run(until=max(ends) + 200)  # long enough for every recovery to finish
     log = events()
@@ -80,11 +84,71 @@ def test_random_attack_schedules_keep_every_rule(seed, events):
     for inc in responder.incidents.all:
         if (inc["tier"] or 0) >= 2:
             assert inc["state"] == "resolved", f"seed {seed}: incident {inc['id']} never recovered"
+            for lbl in labels:
+                if (lbl["incident_class"] == inc["incident_class"] and lbl["subsystem"] == inc["subsystem"]
+                        and lbl["start"] <= inc["opened_at"] <= lbl["end"]):
+                    assert inc["resolved_at"] > lbl["end"], (
+                        f"seed {seed}: incident {inc['id']} resolved at {inc['resolved_at']} before attack ended at {lbl['end']}"
+                    )
     assert responder.control.held == {} and responder.control.stopped_at is None, f"seed {seed}: line left stopped"
     received = nodes["SINK"].stats["num_item_received"]
     with quiet():
         env.run(until=env.now + 20)
     assert nodes["SINK"].stats["num_item_received"] > received, f"seed {seed}: line not running at the end"
+
+
+@pytest.mark.parametrize("topology", ["single", "parallel"])
+@pytest.mark.parametrize("seed", [*range(12), 20, 26, 53, 84])
+def test_random_all_five_attacks_across_topologies_keep_every_rule(topology, seed, events):
+    """Overlapping schedules across all 5 ATT&CK techniques on both single and parallel lines,
+    including regression seeds (20, 26, 53, 84) caught during Phase 2 stress fuzzing."""
+    rng = random.Random(seed + (0 if topology == "single" else 5000))
+    env, nodes = build(seed, topology=topology)
+    labels = []
+    control = LineControl(env, nodes)
+    responder = Responder(load_policy(), SETTINGS, env, control)
+    machines = [k for k in nodes if k.startswith("MACHINE")]
+    ends = []
+    for _ in range(rng.randint(1, 3)):
+        start, length = rng.uniform(5, 100), rng.uniform(10, 45)
+        ends.append(start + length)
+        kind = rng.choice(["drift", "skip_step", "brute_force_io", "device_shutdown", "spoof_report"])
+        m_id = rng.choice(machines)
+        if kind == "drift":
+            env.process(drift(env, labels, nodes[m_id], start, start + length))
+        elif kind == "skip_step":
+            b1, b2 = (nodes["BUF1"], nodes["BUF2"]) if topology == "single" else (nodes["BUF1A"], nodes["BUF2A"])
+            env.process(skip_step(env, labels, b1, b2, "MACHINE1", start, start + length))
+        elif kind == "brute_force_io":
+            env.process(brute_force_io(env, labels, nodes[m_id], start, start + length))
+        elif kind == "device_shutdown":
+            env.process(device_shutdown(env, labels, nodes[m_id], start, start + length))
+        else:
+            env.process(spoof_report(env, labels, nodes[m_id], start, start + length))
+
+    def emit(a):
+        Alert.model_validate(a)
+        responder.handle(a, env.now)
+
+    env.process(detector(env, nodes, emit, authorized_stops=lambda: control.held.keys()))
+    with quiet():
+        env.run(until=max(ends) + 250)
+    log = events()
+    check_invariants(log, responder, seed)
+    for inc in responder.incidents.all:
+        if (inc["tier"] or 0) >= 2:
+            assert inc["state"] == "resolved", f"{topology} seed {seed}: incident {inc['id']} never recovered"
+            for lbl in labels:
+                if (lbl["incident_class"] == inc["incident_class"] and lbl["subsystem"] == inc["subsystem"]
+                        and lbl["start"] <= inc["opened_at"] <= lbl["end"]):
+                    assert inc["resolved_at"] > lbl["end"], (
+                        f"{topology} seed {seed}: incident {inc['id']} resolved before attack ended"
+                    )
+    assert control.held == {} and control.stopped_at is None, f"{topology} seed {seed}: line left stopped"
+    received = nodes["SINK"].stats["num_item_received"]
+    with quiet():
+        env.run(until=env.now + 20)
+    assert nodes["SINK"].stats["num_item_received"] > received, f"{topology} seed {seed}: line not running at end"
 
 
 GARBAGE = [None, "high", True, float("nan"), -1, [0.9], {"x": 1}]

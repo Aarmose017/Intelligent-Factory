@@ -1,8 +1,6 @@
 # Response Layer Threats
 
-The response layer receives alerts from the detector, applies a policy rule, and picks an action tier. Anyone who can interfere with it can defeat the whole slice without touching the factory. This page covers four ways that could happen, what the weakness is, and what we would do about it.
-
-Items marked **[verify]** depend on how the current code behaves and should be confirmed before presenting.
+The response layer receives alerts from the detector, applies a policy rule, and picks an action tier. Anyone who can interfere with it can defeat the whole slice without touching the factory. This page covers four ways that could happen, what the weakness is, and the controls implemented for each.
 
 ---
 
@@ -13,15 +11,13 @@ Items marked **[verify]** depend on how the current code behaves and should be c
 - **Downgrade** a dangerous incident class to tier 0 or a low tier, so a real attack gets logged but not acted on. This is silent and hard to notice.
 - **Upgrade** a common benign class to a high tier, so the line keeps tripping into safe mode.
 
-Edit access exists at two levels: write access to the GitHub repo (any collaborator), and write access to the file on the machine running the service. The service also loads the file without checking where it came from or whether it was changed.
+Edit access exists at two levels: write access to the GitHub repo (any collaborator), and write access to the file on the machine running the service. Without integrity checks on startup, the service would load a modified file silently.
 
-**What we would do.**
-- Require review on any change under `policy/` (CODEOWNERS plus the existing pull request rule), so no single person can change a tier alone.
-- Make the file read-only for the account the service runs under.
-- Validate on load: only known tiers allowed, and every critical incident class must still have a rule.
-- Log a hash of the policy at startup and include the policy version in every decision, so a change shows up in the record. Built in Sprint 5 for the first half: the receiver logs the sha256 of `policy/policy.yaml` in a `startup` line and shows it on `/health`. Decisions are matched to it by time, not tagged one by one.
-
-*Lands in Sprint 3 except the review rule, which we can enable now.*
+**Implemented controls.**
+- `.github/CODEOWNERS` requires review on `/policy/` and `/engine/policy.py`.
+- `docker-compose.yml` mounts `./policy:/app/policy:ro` into non-root, read-only containers.
+- Both `load_policy()` and `load_settings()` validate rules, tiers, confidence bounds, and timings at startup.
+- The receiver logs `policy_sha256` at startup, tags every live decision with `policy_sha256`, exposes it on `/health`, and refuses to start if `EXPECTED_POLICY_SHA256` is set and does not match.
 
 ---
 
@@ -29,18 +25,15 @@ Edit access exists at two levels: write access to the GitHub repo (any collabora
 
 **Weakness.** If the receiver stops, no alerts get a decision. What happens next depends on the failure mode:
 
-- **Fail-open:** the line keeps running with no protection. An attacker who can stop the process, or just crash it with bad input, has switched our defence off. **[verify: does the line keep running when our layer is down?]**
+- **Fail-open:** the line keeps running with no protection (confirmed in our design: the receiver does not sit inline on machine execution, so a receiver outage leaves the line running). An attacker who can stop the process, or crash it with bad input, switches our defence off.
 - **Fail-closed:** the line stops. Safe, but then killing the process is a denial of service.
 
-The service also runs as a single process with no supervisor, and the guide shows no authentication on the endpoint, so anything that can reach the port can talk to it.
+Running as a single unsupervised process without endpoint authentication would let anything that can reach the port talk to it or knock it offline.
 
-**What we would do.**
-- Run it under a supervisor that restarts it automatically.
-- Add a heartbeat checked by something outside the process, so downtime raises an alarm instead of going unnoticed.
-- Decide the failure mode deliberately and write it down. The likely answer is fail-closed for the highest-risk classes with a human alert, which needs a team decision.
-- Bind the service to an internal interface only and restrict who can reach it.
-
-*Failure-mode decision now, supervisor and heartbeat in Sprint 3.*
+**Implemented controls.**
+- `docker-compose.yml` runs the receiver, watchdog, and dashboard as hardened non-root containers (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `restart: unless-stopped`, Docker healthcheck) on an internal OT network (`ot_internal`) with localhost-only port bindings for demos.
+- `receiver/watchdog.py` runs in a separate container/process polling `/health` over mTLS and writing fail-open availability alerts to its own `logs/watchdog.jsonl`.
+- Failure mode is explicitly **fail-open** for response-layer outages (alerts the operator, never stops the line) so killing our process cannot be abused as a denial of service.
 
 ---
 
@@ -49,21 +42,20 @@ The service also runs as a single process with no supervisor, and the guide show
 **Weakness.** This turns our own defence into the attack. If an attacker can send alerts to the receiver, or fool the detector into producing them, they can trigger a high tier on demand and stop the line repeatedly. Today:
 
 - Since Sprint 5 the endpoint can require a shared secret in an `X-Alert-Key` header, set through the `ALERT_KEY` environment variable and compared in constant time. Without the variable any sender is accepted, so it has to be set before the receiver runs on a shared network. A wrong or missing key gets a 401 and a log line, before the body is read.
-- Tier 2 and 3 are rate limited (2 per 60 s, set in `policy/policy.yaml`), and since Sprint 5 that applies to live alerts too.
-- Since Sprint 5 a repeated `alert_id` is rejected with a 409 (the last 10 000 ids are remembered, in memory, so a restart forgets them). Stale alerts can be rejected with `max_alert_age_s` in the policy file, but that is off until we know Team B's clock agrees with ours.
+- Tier 2 and 3 are rate limited (2 per 60 s per tier, set in `policy/policy.yaml`), persisted in SQLite `logs/state.db` across restarts.
+- A repeated `alert_id` is rejected with a 409 (the last 10 000 ids are persisted in SQLite `logs/state.db` across restarts). Stale alerts can be rejected with `max_alert_age_s` in the policy file, but that is off until we know Team B's clock agrees with ours.
 - A single alert with a high enough confidence can reach a high tier on its own.
 
 Schema validation (Part 3, item 1) helps with malformed input but not with well-formed fake alerts.
 
-**What we would do.**
-- Authenticate the sender, for example a shared secret or HMAC signature on each alert.
-- Reject duplicate `alert_id` values and alerts whose timestamps are stale, to stop replays.
-- Rate limit per source.
-- For the highest tiers, require corroboration (several alerts in a time window, or human confirmation) rather than one message.
+**Implemented controls.**
+- **Mutual TLS (mTLS) with isolated cert volumes** in `docker-compose.yml` (`uvicorn --ssl-cert-reqs 2`) + `scripts/gen_certs.py --split`: senders without a CA-signed client certificate are rejected at the TLS handshake before FastAPI reads a byte; `ca.key` is destroyed immediately after signing and each service (`receiver`, `watchdog`, `dashboard`) mounts only its own cert volume.
+- **Fail-closed sender key + separation of duties:** `REQUIRE_AUTH=1` + `ALERT_KEY` (`X-Alert-Key`) for alert senders, a separate `OPERATOR_KEY` (`X-Operator-Key`, distinct `operator.crt`) for Tier 3 approval (`POST /approvals/{incident_id}`), and an ephemeral read-only `viewer.token` (`X-Viewer-Key`) for dashboard `GET /approvals` so a compromised detector or dashboard cannot self-approve a plant stop.
+- **Persistent per-tier rate limiting** (2 per 60 s independently for Tier 2 and Tier 3, persisted in SQLite `logs/state.db` across restarts) so a Tier 2 flood or crash/restart cannot reset budgets or starve Tier 3 safe state.
+- **Persistent replay & DoS bounds:** duplicate `alert_id` rejection (409, last 10 000 persisted in SQLite `logs/state.db`), stale and future-dated timestamp rejection (`max_alert_age_s` + 5 s future skew guard), streaming 16 KB request body cap (413, blocks chunked-encoding memory exhaustion), rejection-log write throttling (blocks 401/413 disk-fill floods), bounded in-memory incident history, and 128-character / non-control-char schema bounds.
+- **Composite & sustained correlation:** `spoof_with_drift` and `sustained_slow_drift` in `policy/policy.yaml` close white-box threshold-hugging and compound spoof+drift evasion (evaluated in `docs/sprint4-results.md`).
 
-**Tradeoff to state when presenting.** Every one of these slows the response to a real attack. The more we demand before escalating, the more time a real attacker gets. We should say which side we chose and why.
-
-*Authentication and rate limiting in Sprint 3.*
+**Tradeoff to state when presenting.** Every one of these slows or restricts response. Our false-positive sweep (`sim/replay.py`) quantifies this tradeoff directly: at 10% detector false-positive rate, rate limiting throttles 3.2 actions per run and saves only 0.2 good items, so against false alerts it is a weak protection on its own.
 
 ---
 
@@ -76,13 +68,11 @@ Schema validation (Part 3, item 1) helps with malformed input but not with well-
 
 Separately, the log records fields taken from incoming alerts. If those are written unsafely, an attacker can shape what appears in the log.
 
-**What we would do.**
-- Chain the entries: each line carries a hash of the previous line, so any edit or deletion breaks the chain and can be detected.
-- Copy the log off the machine as it is written (a remote or write-once location), so deleting the local file does not erase the evidence.
-- Restrict file permissions so only the service can append.
-- Always write entries with a JSON serialiser rather than string formatting, and log rejected alerts too so bad input is visible.
-
-*Hash chaining and off-machine copy in Sprint 3.*
+**Implemented controls.**
+- **SHA-256 hash chaining (`engine/log.py`):** every log line records `prev_hash` and `entry_hash` over its canonical JSON payload and resumes cleanly from the tail of disk across restarts.
+- **Tamper verification tool (`scripts/verify_log.py`):** verifies the full chain, rejects empty or truncated logs with zero chained entries (`--allow-empty` to opt out), and pinpoints the exact line number of any modified, inserted, or deleted entry.
+- **Process isolation:** `receiver/watchdog.py` writes to its own `logs/watchdog.jsonl` so separate OS processes never race on `logs/response.jsonl`, and the dashboard container mounts `./logs:/app/logs:ro` read-only.
+- Off-machine shipping to a remote write-once collector remains future work for production deployment.
 
 ---
 

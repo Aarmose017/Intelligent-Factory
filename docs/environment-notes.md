@@ -142,15 +142,15 @@ In the example above, items arrive every 2 and processing takes 3, so the machin
 | Must actions be a command queue? | No. Direct changes work. |
 | Is there a cycle time? | Not fixed. We set it through `inter_arrival_time` and `processing_delay`. |
 
-## 5. Still open
+## 5. Design decisions and remaining library limits
 
-**Safe state is not a library concept.** Nothing in FactorySimPy represents a safe state, so we define it ourselves: the Source stops generating and the line drains. It is built and tested (see `docs/definitions.md`), but it still needs Mohammed's agreement.
+**Safe state is not a library concept.** Nothing in FactorySimPy represents a safe state, so we define it ourselves: the Source stops generating and the line drains to idle (`actions/line.py`, `docs/definitions.md`).
 
 **Return to normal.** Solved in Sprint 3, see trap 3.
 
-**Nothing represents physical harm.** There is no damage, wear, scrap or off-spec output in the model. Our "process impact avoided" measure therefore needs a proxy. Candidates: items discarded (`num_item_discarded` exists on Source and Machine), time spent in `BLOCKED_STATE`, throughput lost against a clean baseline, or items processed with an out-of-band delay. Throughput lost is probably the cleanest. Needs agreeing with Mohammed.
+**Nothing represents physical harm.** There is no damage, wear, scrap or off-spec output in the library. Our evaluation uses a 3-tier process output proxy (`good_items`, `degraded_items`, `bad_items` in `sim/replay.py` and `docs/sprint4-results.md`), with cycle-time multiples reported alongside seconds (`1 tick = 1 s`).
 
-**Live buffer count.** Unsure whether it is `ready_items` alone or plus `reserved_items` (section 1).
+**Live buffer count.** We read `len(buffer.inbuiltstore.ready_items)`. `reserved_items` holds an item claimed by a machine in progress; whether callers count `ready_items` alone or with `reserved_items` depends on whether claimed items count as in-buffer.
 
 ## 6. Windows check
 

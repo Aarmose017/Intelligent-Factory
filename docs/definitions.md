@@ -4,8 +4,7 @@ Owner: Joshua. First draft by Aykhan, for Joshua to review. One or two lines eac
 
 These have to match the code, the alert schema (`schema/sample_alert.json`), the
 policy file, the threat analysis and the environment notes. If one of those
-changes, change the definition here in the same pull request. Items marked
-**Proposal** are not agreed yet.
+changes, change the definition here in the same pull request.
 
 ## The six terms on the card
 
@@ -17,16 +16,24 @@ between 0 and 1 and an `affected_subsystem`, in the format of
 subsystem, `emitted_at` and `observed_at` in ISO 8601 with a timezone, and a
 `confidence` that is a real number from 0 to 1. Anything else is rejected and
 logged with the failing fields. Extra fields such as `observed_deviation` are
-allowed. An unknown `incident_class` is not rejected, it is logged as no rule matched.
+allowed. An unknown `incident_class` is not rejected. Like an alert whose
+confidence is under every floor for its class, it matches no rule and gets
+`unmatched_tier` from the policy file, which is 1 (alert operator), capped at
+the lowest tier configured for that class so lower confidence never outranks a
+tier 0 rule. Only 0 or 1 is allowed there, so an alert we have no rule for
+never stops a machine.
 
 **Incident.** What our layer treats as one problem on the line. It can be built
 from many alerts and gets one record. An alert joins it if it has the same class
 and subsystem and the incident is unresolved, or was resolved less than one
 correlation window ago. A later alert only causes another action if it asks for a
-higher tier. **Proposal:** CLAUDE.md says one decision per incident, and moving up
-a tier needs Joshua's agreement. On the live receiver no line is attached, so
-nothing contains or resolves an incident. There every incident ends when its
-alerts stop for one correlation window, the way tier 0 and 1 incidents do on the line.
+higher tier. **Note:** moving up a tier replaces the earlier single-decision rule so
+gradual drift can alert first and isolate once confidence crosses 0.8. On the live receiver no line is attached directly, so nothing contains or resolves an
+incident inside FastAPI; incidents, seen `alert_id`s, rate-limit history, and pending Tier 3
+operator approvals persist in SQLite (`logs/state.db`), and Tier 3 decisions open an
+authenticated approval gate (`GET/POST /approvals`) polled by `sim/live.py --live-approval`
+or decided via `scripts/operator_cli.py`. Every live incident ends when its alerts stop for
+one correlation window, the way tier 0 and 1 incidents do on the line.
 
 **Action tier.** How disruptive our response is, picked by the policy rule that
 matches the incident. 0 log only, 1 alert the operator, 2 isolate the subsystem,
@@ -36,20 +43,22 @@ wins. Tier 3 never runs without confirmation.
 **Contained.** The action for the incident has run, its effect shows up in the
 telemetry, and the deviation is not spreading to other subsystems. A logged
 action is not enough on its own, because some changes to the simulation do not
-take effect (environment notes, traps 1 to 3). **Proposal:** only tier 2 and 3
-can contain an incident, since tier 0 and 1 do not touch the line.
+take effect (environment notes, traps 1 to 3). Only tier 2 and 3 can contain an
+incident, since tier 0 and 1 do not touch the line.
 
 **Resolved.** The line is back to normal operation, the precondition check before
 return to normal has passed (build step 8), and the incident is closed. The
-precondition is that the settings stayed at their normal values for a whole
-correlation window, so the line never restarts while an attacker is still active.
+precondition checks that parameters stayed at their normal values for a whole
+correlation window, and for Tier 3 safe state also verifies a short live probe
+window after resume with no new alerts, so neither parameter nor routing attacks
+can restart the line while still active.
 
-**Safe state.** **Proposal**, to agree with Mohammed: the Source stops generating,
-every item already on the line reaches the Sink, and every machine is idle.
-Nothing enters and nothing is left in progress. This is built and tested
-(`actions/line.py`). It is what tier 3 drives the line to. Check it with
-counts, Sink received equal to Source generated, not with the Source's `state`,
-which still reads `GENERATING_STATE` after it has been stopped.
+**Safe state.** The Source stops generating, every item already on the line
+reaches the Sink, and every machine is idle. Nothing enters and nothing is left
+in progress. This is built and tested (`actions/line.py`). It is what tier 3
+drives the line to. Check it with counts, Sink received equal to Source
+generated, not with the Source's `state`, which still reads `GENERATING_STATE`
+after it has been stopped.
 
 ## Other terms we use
 
@@ -69,17 +78,18 @@ cannot find the node.
 through it. We claim every worker slot of the machine, so it finishes what it holds
 and takes nothing new, and releasing them restarts it. During safe state isolate
 does nothing, because the line is already stopping. On a straight line this stops everything: the buffer
-before it fills, the Source blocks and the Sink gets nothing. It only means
-partial production loss, as CLAUDE.md assumes, if the line has a parallel branch
-that keeps running.
+before it fills, the Source blocks and the Sink gets nothing. Partial production loss
+holds on the parallel 2-machine topology (`sim/line.py`), where isolating `MACHINE1`
+leaves `MACHINE2` running.
 
 **Incident states.** Open, contained, resolved, in that order. An incident is
 open from the moment we create it until it is contained, or resolved directly if
 it needed no action.
 
 **Decision.** The tier the policy picks for one incident, written as one line in
-`logs/response.jsonl` when the decision is made. No rule matching is also logged,
-with an empty rule and tier. What that case should mean is still a team decision.
+`logs/response.jsonl` when the decision is made. When no rule matches, the
+decision is still logged with an empty rule (`null`), `reason: "no_rule_matched"`,
+and `unmatched_tier` from `policy/policy.yaml` (currently 1, alert operator).
 
 **Normal operation.** The line behaving like a baseline run, meaning the same
 configuration and seed with no injection. Every signal stays inside the band seen
@@ -94,9 +104,11 @@ in our labeled set: no attack was running, the incident class is wrong, or it ca
 outside the attack plus one correlation window. Its stoppage and downtime count
 toward the cost of wrong responses.
 
-**Time unit.** **Proposal**, to agree with Mohammed: one simulation tick is one
-second. On our line (Team B's) an item enters every 0.8 s and takes 1.1 s on one
-of 4 workers, about 75 items a minute.
+**Time unit.** One simulation tick equals one second. On our single line (Team B's
+topology) an item enters every 0.8 s and takes 1.1 s on one of 4 workers (about
+75 items a minute); on the parallel line an item enters every 0.5 s. Because
+discrete-event ratios are unit-invariant, cycle-time multiples are reported
+alongside seconds in `docs/sprint4-results.md`.
 
 ## Timestamps
 

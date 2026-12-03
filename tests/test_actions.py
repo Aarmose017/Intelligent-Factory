@@ -46,10 +46,12 @@ def test_isolated_machine_works_again_after_recovery(events):
 def test_overlapping_attacks_both_resolve_and_the_line_restarts(events):
     env, nodes = build()
     labels = []
-    responder = Responder(load_policy(), SETTINGS, env, LineControl(env, nodes))
+    control = LineControl(env, nodes)
+    responder = Responder(load_policy(), SETTINGS, env, control)
     env.process(drift(env, labels, nodes["MACHINE1"], 20, 60))
     env.process(skip_step(env, labels, nodes["BUF1"], nodes["BUF2"], "MACHINE1", 30, 50))
-    env.process(detector(env, nodes, lambda a: responder.handle(a, env.now)))
+    env.process(detector(env, nodes, lambda a: responder.handle(a, env.now),
+                         authorized_stops=lambda: control.held.keys()))
     with quiet():
         env.run(until=200)
     assert {i["incident_class"] for i in responder.incidents.all} == {"sensor_drift", "sequence_violation"}
@@ -82,6 +84,24 @@ def test_skip_step_goes_to_safe_state_and_back(events):
     with quiet():
         responder.env.run(until=responder.env.now + 20)
     assert nodes["SINK"].stats["num_item_received"] > received
+
+
+def test_long_skip_step_does_not_resolve_while_attack_is_still_active(events):
+    # Regression: at_baseline() alone only checks processing_delay/inter_arrival_time, so a 40 s skip_step
+    # used to restart the line mid-attack and spawn a duplicate safe-state incident.
+    env, nodes = build()
+    labels = []
+    responder = Responder(load_policy(), SETTINGS, env, LineControl(env, nodes))
+    env.process(skip_step(env, labels, nodes["BUF1"], nodes["BUF2"], "MACHINE1", start=20, end=60))
+    env.process(detector(env, nodes, lambda a: responder.handle(a, env.now)))
+    with quiet():
+        env.run(until=180)
+    log = events()
+    assert len(responder.incidents.all) == 1
+    [incident] = responder.incidents.all
+    assert incident["state"] == "resolved" and incident["actions"] == ["safe_state"]
+    assert incident["resolved_at"] > labels[0]["end"]
+    assert any(e["event"] == "precondition_failed" for e in log)
 
 
 def test_alert_for_a_machine_we_do_not_have_is_not_isolated(events):
@@ -196,7 +216,8 @@ def test_releasing_an_isolation_that_is_still_queued_frees_the_machine():
     env, nodes = build()
     first, second = LineControl(env, nodes), LineControl(env, nodes)
     first.isolate("MACHINE1")  # takes every slot
-    queued = list(second.isolate("MACHINE1")._events)
+    second.isolate("MACHINE1")
+    queued = list(second.held["MACHINE1"])
     assert not any(r.triggered for r in queued)  # so these really are still waiting
     second.resume()  # withdrawn before they were granted
     first.resume()
@@ -253,3 +274,52 @@ def test_same_seed_same_timeline(events):
     run("drift")
     both = [(e["event"], e.get("t"), e.get("action")) for e in events()]
     assert both == first + first
+
+
+def test_brute_force_io_isolates_once_and_recovers(events):
+    responder, nodes, labels = run("brute_force_io")
+    [incident] = responder.incidents.all
+    assert incident["technique"] == "T0806" and incident["state"] == "resolved"
+    assert incident["actions"] == ["log_only", "isolate"] and incident["alerts"] > 5
+    assert incident["resolved_at"] > labels[0]["end"]
+    assert nodes["MACHINE1"].processing_delay == 1.1
+
+
+def test_device_shutdown_isolates_once_and_recovers(events):
+    responder, nodes, labels = run("device_shutdown")
+    [incident] = responder.incidents.all
+    assert incident["technique"] == "T0816" and incident["state"] == "resolved"
+    assert incident["actions"] == ["isolate"] and incident["resolved_at"] > labels[0]["end"]
+    processed = nodes["MACHINE1"].stats["num_item_processed"]
+    with quiet():
+        responder.env.run(until=responder.env.now + 20)
+    assert nodes["MACHINE1"].stats["num_item_processed"] > processed
+
+
+def test_spoof_report_alerts_operator_without_stopping_healthy_line(events):
+    responder, nodes, _ = run("spoof_report")
+    [incident] = responder.incidents.all
+    assert incident["technique"] == "T1692.002" and incident["tier"] == 1
+    assert incident["actions"] == ["alert_operator"]
+    _, clean_nodes, _ = run(None)
+    assert nodes["SINK"].stats["num_item_received"] == clean_nodes["SINK"].stats["num_item_received"]
+
+
+def test_parallel_line_isolation_is_partial_production_loss(events):
+    # Isolating MACHINE1 on the parallel line halts MACHINE1 while MACHINE2 keeps producing.
+    env, nodes = build(0, topology="parallel")
+    control = LineControl(env, nodes)
+    with quiet():
+        env.run(until=20)
+    m1_before = nodes["MACHINE1"].stats["num_item_processed"]
+    m2_before = nodes["MACHINE2"].stats["num_item_processed"]
+    env.process((lambda: (yield control.isolate("MACHINE1")))())
+    with quiet():
+        env.run(until=40)
+    assert nodes["MACHINE1"].stats["num_item_processed"] - m1_before <= 2  # finished in-flight only
+    assert nodes["MACHINE2"].stats["num_item_processed"] - m2_before >= 15  # healthy branch kept running
+    control.resume()
+    m1_after_iso = nodes["MACHINE1"].stats["num_item_processed"]
+    with quiet():
+        env.run(until=60)
+    assert nodes["MACHINE1"].stats["num_item_processed"] > m1_after_iso + 10
