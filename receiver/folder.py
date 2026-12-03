@@ -20,11 +20,18 @@ from engine.respond import Responder
 from engine.schema import Alert
 
 
+MAX_FILE_BYTES = 16_384
+
+
 def replay(folder):
-    responder, alerts, rejected = Responder(load_policy(), load_settings()), [], 0
+    responder, alerts, rejected, seen_ids = Responder(load_policy(), load_settings()), [], 0, set()
     for path in sorted(pathlib.Path(folder).glob("*.json")):
         body = None
         try:
+            if path.stat().st_size > MAX_FILE_BYTES:
+                log.write({}, None, log.now(), event="rejected", reason="file too large", file=path.name)
+                rejected += 1
+                continue
             body = json.loads(path.read_text(encoding="utf-8"))
             alert = Alert.model_validate(body).model_dump()
         except (OSError, ValueError) as e:  # bad JSON, bad encoding and ValidationError are all ValueError
@@ -35,10 +42,11 @@ def replay(folder):
                       file=path.name)
             rejected += 1
             continue
-        if alert["alert_id"] in (a[2]["alert_id"] for a in alerts):
+        if alert["alert_id"] in seen_ids:
             log.write(alert, None, log.now(), event="rejected", reason="duplicate alert_id", file=path.name)
             rejected += 1
             continue
+        seen_ids.add(alert["alert_id"])
         alerts.append((datetime.fromisoformat(alert["emitted_at"]).timestamp(), path.name, alert))
     for when, name, alert in sorted(alerts, key=lambda a: a[:2]):
         responder.handle(alert, when, log.now())

@@ -9,17 +9,21 @@ than that can go unseen. Measured 2026-10-18; a 6 second outage gave exactly one
 
     python -m receiver.watchdog [health_url] [period_seconds]
 """
+import os
 import sys
 import time
 
 import httpx
 
 from engine import log
+from engine.tls import tls_context
 
 
 def alive(url):
     try:
-        return httpx.get(url, timeout=2).status_code == 200
+        ctx = tls_context()
+        r = httpx.get(url, timeout=2, verify=ctx) if ctx is not None else httpx.get(url, timeout=2)
+        return r.status_code == 200
     except httpx.HTTPError:
         return False
 
@@ -39,4 +43,9 @@ def watch(url="http://127.0.0.1:8000/health", period=5.0, checks=None):
 
 
 if __name__ == "__main__":
-    watch(*sys.argv[1:2], *map(float, sys.argv[2:3]))
+    # Separate log file so this external process never races on receiver's hash-chained response.jsonl.
+    log.LOG = log.LOG.parent / "watchdog.jsonl"
+    default_url = os.environ.get("RECEIVER_HEALTH_URL", "http://127.0.0.1:8000/health")
+    url = sys.argv[1] if len(sys.argv) > 1 else default_url
+    period = float(sys.argv[2]) if len(sys.argv) > 2 else 5.0
+    watch(url, period)

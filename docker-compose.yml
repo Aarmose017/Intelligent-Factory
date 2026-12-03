@@ -1,0 +1,130 @@
+# Hardened deployment of the Factory Response Layer with Mutual TLS (mTLS):
+# - Read-only policy mount (mitigates policy tampering, Threat #1)
+# - Non-root, read-only root filesystem, all Linux capabilities dropped, auto-restart supervision (Threat #2)
+# - Mandatory mTLS with per-service isolated cert volumes (CA private key destroyed after signing)
+#   plus fail-closed ALERT_KEY and separate OPERATOR_KEY (Threat #3)
+# - Segmented internal OT network (`ot_internal`); dashboard & demo ports bind to 127.0.0.1 only
+#
+# Usage:
+#   $env:ALERT_KEY = "detector-secret"
+#   $env:OPERATOR_KEY = "operator-secret"
+#   docker compose up --build -d
+
+services:
+  cert-init:
+    build: .
+    command: ["python", "scripts/gen_certs.py", "--split", "/certs"]
+    volumes:
+      - certs_receiver:/certs/receiver
+      - certs_watchdog:/certs/watchdog
+      - certs_dashboard:/certs/dashboard
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+
+  receiver:
+    build: .
+    depends_on:
+      cert-init:
+        condition: service_completed_successfully
+    command:
+      - uvicorn
+      - receiver.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+      - --ssl-keyfile
+      - /certs/receiver.key
+      - --ssl-certfile
+      - /certs/receiver.crt
+      - --ssl-ca-certs
+      - /certs/ca.crt
+      - --ssl-cert-reqs
+      - "2"
+    environment:
+      REQUIRE_AUTH: "1"
+      ALERT_KEY: "${ALERT_KEY:?set ALERT_KEY before docker compose up}"
+      OPERATOR_KEY: "${OPERATOR_KEY:?set OPERATOR_KEY before docker compose up}"
+      STATE_DB: "/app/logs/state.db"
+    ports:
+      - "127.0.0.1:8443:8000"
+    volumes:
+      - ./policy:/app/policy:ro
+      - ./logs:/app/logs
+      - certs_receiver:/certs:ro
+    networks:
+      - ot_internal
+      - demo_edge
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import httpx; from engine.tls import tls_context; r=httpx.get('https://127.0.0.1:8000/health', verify=tls_context('/certs/ca.crt','/certs/detector.crt','/certs/detector.key'), timeout=2); assert r.status_code==200"
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  watchdog:
+    build: .
+    depends_on:
+      receiver:
+        condition: service_healthy
+    command: ["python", "-m", "receiver.watchdog", "https://receiver:8000/health", "5"]
+    environment:
+      TLS_CA_CERT: "/certs/ca.crt"
+      TLS_CLIENT_CERT: "/certs/watchdog.crt"
+      TLS_CLIENT_KEY: "/certs/watchdog.key"
+    volumes:
+      - ./logs:/app/logs
+      - certs_watchdog:/certs:ro
+    networks:
+      - ot_internal
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  dashboard:
+    build: .
+    depends_on:
+      cert-init:
+        condition: service_completed_successfully
+    command: ["uvicorn", "ui.server:app", "--host", "0.0.0.0", "--port", "8050"]
+    environment:
+      RECEIVER_URL: "https://receiver:8000"
+      TLS_CA_CERT: "/certs/ca.crt"
+      TLS_CLIENT_CERT: "/certs/dashboard.crt"
+      TLS_CLIENT_KEY: "/certs/dashboard.key"
+    ports:
+      - "127.0.0.1:8050:8050"
+    volumes:
+      - ./policy:/app/policy:ro
+      - ./logs:/app/logs:ro
+      - certs_dashboard:/certs:ro
+    networks:
+      - ot_internal
+      - demo_edge
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+networks:
+  ot_internal:
+    internal: true
+  demo_edge:
+
+volumes:
+  certs_receiver:
+  certs_watchdog:
+  certs_dashboard:

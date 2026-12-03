@@ -1,18 +1,26 @@
-"""Fake alert sender. Stands in for Team B's detector so we are not blocked."""
+"""Fake alert sender. Stands in for Team B's detector so we are not blocked.
+
+Supports optional mTLS via TLS_CA_CERT, TLS_CLIENT_CERT, TLS_CLIENT_KEY and ALERT_URL.
+"""
 import json
 import os
 import sys
 
 import httpx
 
-URL = "http://localhost:8000/alert"
+from engine.tls import tls_context
+
+URL = os.environ.get("ALERT_URL", "http://localhost:8000/alert")
 
 
 def main(path="schema/sample_alert.json"):
     with open(path) as f:
         alert = json.load(f)
     key = os.environ.get("ALERT_KEY")  # the same shared secret the receiver checks, when one is set
-    r = httpx.post(URL, json=alert, headers={"X-Alert-Key": key} if key else None)
+    url = os.environ.get("ALERT_URL", URL)
+    ctx = tls_context()
+    headers = {"X-Alert-Key": key} if key else None
+    r = httpx.post(url, json=alert, headers=headers, verify=ctx) if ctx is not None else httpx.post(url, json=alert, headers=headers)
     print(r.status_code, r.json())
 
 
