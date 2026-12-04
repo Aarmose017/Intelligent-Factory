@@ -20,6 +20,7 @@ class Incidents:
         incident, and every incident ends when its alerts stop, like tier 0 and 1 do on the line."""
         self.window, self.line = window, line
         self.all = list(initial) if initial else []
+        self._by_key = {i["key"]: i for i in self.all}
         self._next_id = max((i["id"] for i in self.all), default=0) + 1
         self._on_save = on_save
         self.max_history = max_history
@@ -31,18 +32,36 @@ class Incidents:
     def _prune(self, now):
         if self.max_history is None or len(self.all) <= self.max_history:
             return
+        # On live receiver (line=False), open incidents silent for > window have ended and can be closed.
+        if not self.line:
+            for i in self.all:
+                if i["state"] == "open" and now - i["last_alert"] > self.window:
+                    move(i, "resolved", i["last_alert"])
+                    self._persist(i)
         # Evict resolved incidents whose post-resolution window has passed (history remains in SQLite/JSONL).
         self.all = [
             i for i in self.all
             if i["state"] != "resolved" or now - i.get("resolved_at", i["last_alert"]) <= self.window
         ]
+        # Hard memory cap against unique-subsystem floods within a single window: evict oldest low-tier first.
+        if len(self.all) > self.max_history:
+            high = [i for i in self.all if (i["tier"] or 0) >= 2]
+            low = [i for i in self.all if (i["tier"] or 0) < 2]
+            keep_low = max(0, self.max_history - len(high))
+            kept_ids = {i["id"] for i in (high[-self.max_history:] + (low[-keep_low:] if keep_low else []))}
+            self.all = [i for i in self.all if i["id"] in kept_ids]
+        self._by_key = {i["key"]: i for i in self.all}
 
     def correlate(self, alert, now):
         """Return (incident, is_new). An alert joins the latest incident with the same class and subsystem
         while that incident is unresolved, or within `window` after it was resolved. The second part soaks up
         stale readings that keep firing for a moment after recovery."""
         key = (alert.get("incident_class"), alert.get("affected_subsystem"))
-        inc = next((i for i in reversed(self.all) if i["key"] == key), None)
+        inc = self._by_key.get(key)
+        if inc is not None and inc not in self.all[-1:] and not any(i is inc for i in self.all):
+            # Defensive resync if tests mutate self.all directly.
+            self._by_key = {i["key"]: i for i in self.all}
+            inc = self._by_key.get(key)
         if (inc and inc["state"] == "open" and (not self.line or (inc["tier"] or 0) < 2)
                 and now - inc["last_alert"] > self.window):
             # Tier 0 and 1 change nothing on the line, so they end when their alerts stop.
@@ -58,6 +77,7 @@ class Incidents:
                "alerts": 1, "actions": []}
         self._next_id += 1
         self.all.append(inc)
+        self._by_key[key] = inc
         self._persist(inc)
         self._prune(now)
         return inc, True

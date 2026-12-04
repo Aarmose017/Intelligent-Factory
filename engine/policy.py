@@ -53,6 +53,9 @@ def load_settings(path=DEFAULT_PATH):
     age = s.get("max_alert_age_s")
     if age is not None and not (_number(age) and age > 0):
         raise ValueError(f"policy setting max_alert_age_s must be null or > 0, got {age!r}")
+    allowed = s.get("allowed_subsystems")
+    if allowed is not None and (not isinstance(allowed, list) or not all(isinstance(x, str) and x.strip() for x in allowed)):
+        raise ValueError(f"policy setting allowed_subsystems must be null or a list of names, got {allowed!r}")
     return s
 
 
@@ -104,14 +107,30 @@ def load_composite_rules(path=DEFAULT_PATH):
     return raw
 
 
-def pick_composite(inc, alert, all_incidents, composite_rules, window, now):
-    """Return the highest-tier composite rule triggered by this alert + open incident state, or None."""
+def pick_composite(inc, alert, all_incidents, composite_rules, window, now, rules=None):
+    """Return the highest-tier composite rule triggered by this alert + open incident state, or None.
+
+    Enforces minimum confidence floors so zero/sub-floor noise alerts can never escalate to Tier 2+:
+    - Incoming alert must meet the composite rule's min_confidence (or the lowest floor configured for
+      target_class in `rules` when omitted).
+    - Cross-class partner incidents must have actually matched a rule (`technique is not None`).
+    - Sustained rules require qualified alerts meeting the target class floor (`qualified_alerts` / `first_qualified_at`).
+    """
     if not composite_rules or not _number(alert.get("confidence")):
         return None
     cls = alert.get("incident_class")
+    conf = alert["confidence"]
+    class_floor = None
+    if rules:
+        floors = [r["min_confidence"] for r in rules if r["incident_class"] == cls]
+        if floors:
+            class_floor = min(floors)
     matches = []
     for cr in composite_rules:
         if cr["target_class"] != cls:
+            continue
+        floor = cr.get("min_confidence", class_floor)
+        if floor is not None and conf < floor:
             continue
         if cr["kind"] == "cross_class":
             same_sub = cr.get("scope", "same_subsystem") == "same_subsystem"
@@ -119,6 +138,7 @@ def pick_composite(inc, alert, all_incidents, composite_rules, window, now):
                 other is not inc
                 and other["incident_class"] == cr["with_class"]
                 and other["state"] != "resolved"
+                and other.get("technique") is not None
                 and now - other["last_alert"] <= window
                 and (not same_sub or other["subsystem"] == inc["subsystem"])
                 for other in all_incidents
@@ -126,8 +146,11 @@ def pick_composite(inc, alert, all_incidents, composite_rules, window, now):
             if partner:
                 matches.append(cr)
         elif cr["kind"] == "sustained":
+            q_alerts = inc.get("qualified_alerts", inc["alerts"])
+            q_opened = inc.get("first_qualified_at", inc["opened_at"])
             if (inc["state"] == "open"
-                    and now - inc["opened_at"] >= cr["min_duration_s"]
-                    and inc["alerts"] >= cr.get("min_alerts", 1)):
+                    and q_opened is not None
+                    and now - q_opened >= cr["min_duration_s"]
+                    and q_alerts >= cr.get("min_alerts", 1)):
                 matches.append(cr)
     return max(matches, key=lambda r: r["tier"]) if matches else None

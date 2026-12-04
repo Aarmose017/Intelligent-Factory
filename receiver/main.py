@@ -13,6 +13,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from engine.incidents import move
 from engine.log import _finite, now, write
 from engine.policy import DEFAULT_PATH, load_composite_rules, load_policy, load_settings
 from engine.respond import Responder
@@ -36,6 +37,9 @@ def _load_viewer_key():
 RULES = load_policy()
 COMPOSITE_RULES = load_composite_rules()
 SETTINGS = load_settings()
+_env_allowed = os.environ.get("ALLOWED_SUBSYSTEMS")
+if _env_allowed:
+    SETTINGS["allowed_subsystems"] = [s.strip() for s in _env_allowed.split(",") if s.strip()]
 # Which policy made the decisions: logged at startup, tagged on live decisions and shown on /health.
 POLICY_SHA256 = hashlib.sha256(pathlib.Path(DEFAULT_PATH).read_bytes()).hexdigest()
 # Shared secret Team B sends in the X-Alert-Key header. Read from the environment, never stored in the repo.
@@ -92,8 +96,22 @@ async def lifespan(app):
 app = FastAPI(title="Factory response layer", lifespan=lifespan)
 
 
-def _reject(request, alert, status, reason, **extra):
-    """Return an error JSONResponse and log the rejection, capping disk writes during unauthenticated floods."""
+def _sanitize_rejected_alert(body):
+    """Keep only bounded scalar identifier fields from unvalidated rejected bodies so 422 logs cannot bloat disk."""
+    if not isinstance(body, dict):
+        return {}
+    out = {}
+    for key in ("alert_id", "incident_class", "affected_subsystem", "confidence"):
+        val = body.get(key)
+        if isinstance(val, str):
+            out[key] = val[:256] + ("..." if len(val) > 256 else "")
+        elif isinstance(val, (int, float)) and not isinstance(val, bool):
+            out[key] = val
+    return out
+
+
+def _log_rejection(request, alert, reason, **extra):
+    """Write a rejection audit entry subject to MAX_REJECT_LOGS_PER_SEC so floods cannot exhaust disk."""
     global _reject_suppressed
     now_mono = time.monotonic()
     should_log = False
@@ -111,7 +129,13 @@ def _reject(request, alert, status, reason, **extra):
     if should_log:
         if dropped:
             extra["suppressed_rejects"] = dropped
-        write(alert, None, request.state.received_at, event="rejected", reason=reason, **extra)
+        write(_sanitize_rejected_alert(alert), None, request.state.received_at,
+              event="rejected", reason=reason, **extra)
+
+
+def _reject(request, alert, status, reason, **extra):
+    """Return an error JSONResponse and log the rejection, capping disk writes during floods."""
+    _log_rejection(request, alert, reason, **extra)
     return JSONResponse({"detail": reason}, status_code=status)
 
 
@@ -173,11 +197,10 @@ async def stamp_arrival(request: Request, call_next):
 
 @app.exception_handler(RequestValidationError)
 async def log_rejected(request: Request, exc):
-    # A body we refuse still gets a log line, otherwise bad input leaves no trace. It keeps whatever alert_id and
-    # class the body had and names the failing fields, so Team B can tell which alert broke the contract and why.
+    # A body we refuse still gets a log line (rate-capped and field-bounded to prevent log-flood/amplification),
+    # naming the failing fields so Team B can tell which alert broke the contract and why.
     fields = sorted({".".join(map(str, e["loc"][1:])) or "body" for e in exc.errors()})
-    write(exc.body if isinstance(exc.body, dict) else {}, None, request.state.received_at, event="rejected",
-          reason="request body failed validation", fields=fields)
+    _log_rejection(request, exc.body, "request body failed validation", fields=fields)
     # The reply names what failed but never echoes the sender's input: echoing NaN/Infinity or a deeply nested body
     # crashed the encoder into a 500. loc, type and msg are enough for Team B to fix the alert.
     errors = [{k: v for k, v in e.items() if k != "input"} for e in exc.errors()]
@@ -265,6 +288,13 @@ def decide_approval(body: ApprovalDecision, request: Request,
             raise HTTPException(404, "no tier 3 approval for this incident")
         if err is not None:
             raise HTTPException(409, f"approval is {err.replace('_', ' ')}")
+        if row["status"] == "denied":
+            # Resolve the live incident at denial time so an attacker cannot keep a denied incident
+            # permanently open (and suppressing future Tier 3 alerts) by dripping alerts inside the window.
+            inc = next((i for i in RESPONDER.incidents.all if i["id"] == incident_id), None)
+            if inc is not None and inc["state"] != "resolved":
+                move(inc, "resolved", wall_now)
+                STORE.save_incident(inc)
         event = "operator_confirmed" if row["status"] == "approved" else "operator_denied"
         write(
             {"alert_id": row["alert_id"], "incident_class": row["incident_class"],

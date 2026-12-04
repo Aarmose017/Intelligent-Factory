@@ -64,7 +64,11 @@ def _jsonl(path, last=None):
     if not path.exists():
         return []
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines()[-last if last else 0:]:
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    for line in lines[-last if last else 0:]:
         try:
             rows.append(json.loads(line))
         except ValueError:
@@ -87,7 +91,10 @@ def results():
     path = REPLAY / "results.json"
     if not path.exists():
         raise HTTPException(404, "no results yet, run python -m sim.replay")
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise HTTPException(503, "results file unreadable or currently updating")
 
 
 @app.get("/api/run")

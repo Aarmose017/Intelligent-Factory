@@ -68,6 +68,10 @@ def _last_hash(path):
     return GENESIS_HASH
 
 
+def _reject_nonfinite(token):
+    raise ValueError(f"non-standard JSON constant not allowed in audit log: {token}")
+
+
 def verify_chain(path, require_chained=True):
     """Verify hash chain integrity of a JSONL log file.
     Returns (ok, checked_count, legacy_count, error_message).
@@ -76,15 +80,19 @@ def verify_chain(path, require_chained=True):
     p = pathlib.Path(path)
     if not p.exists():
         return False, 0, 0, f"file not found: {p}"
+    try:
+        raw_lines = p.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as e:
+        return False, 0, 0, f"unreadable or corrupt log encoding: {e}"
     expected_prev = GENESIS_HASH
     checked = 0
     legacy = 0
     started = False
-    for lineno, raw in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+    for lineno, raw in enumerate(raw_lines, 1):
         if not raw.strip():
             continue
         try:
-            entry = json.loads(raw)
+            entry = json.loads(raw, parse_constant=_reject_nonfinite)
         except ValueError as e:
             return False, checked, legacy, f"line {lineno}: invalid JSON ({e})"
         if not isinstance(entry, dict):
