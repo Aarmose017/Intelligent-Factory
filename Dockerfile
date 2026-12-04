@@ -15,6 +15,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --chown=appuser:appuser actions/ actions/
 COPY --chown=appuser:appuser engine/ engine/
+COPY --chown=appuser:appuser ot/ ot/
 COPY --chown=appuser:appuser policy/ policy/
 COPY --chown=appuser:appuser receiver/ receiver/
 COPY --chown=appuser:appuser schema/ schema/

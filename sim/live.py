@@ -7,6 +7,10 @@ and executing the returned action tier directly on the running line.
     # Against the running hardened Docker mTLS receiver, real time (100 s run):
     docker compose exec receiver python -m sim.live drift parallel
 
+    # Closed-loop Modbus TCP mode (actuators & precondition checks execute over Modbus TCP FC03/FC05):
+    docker compose exec receiver python -m sim.live drift parallel 1.0 --modbus
+    docker compose exec receiver python -m sim.live skip_step parallel 1.0 --live-approval --modbus
+
     # Optional speed-up as a third argument, e.g. 0.1 = 10x. The receiver's correlation window and rate limit
     # stay in real seconds, so sped-up runs started back to back can interfere; restart the receiver between them.
 
@@ -26,6 +30,7 @@ import simpy.rt
 from actions.line import LineControl
 from engine.policy import load_settings
 from engine.tls import tls_context
+from ot.plc import ModbusLineControl, VirtualPLC, modbus_detector
 from sim.detector import BAND, detector
 from sim.line import build, quiet
 from sim.scenario import ATTACKS
@@ -54,12 +59,14 @@ def _live_sender(url, key, ctx):
 
 
 def run_live(attack="drift", topology="parallel", until=100, seed=0, factor=1.0,
-             send_fn=None, settings=None, live_approval=False, poll_fn=None):
+             send_fn=None, settings=None, live_approval=False, poll_fn=None, use_modbus=False):
     """Run a live attack scenario where every alert travels through the HTTP receiver and returned
-    tiers drive LineControl on the running simulation.
+    tiers drive LineControl (or a Modbus TCP VirtualPLC when use_modbus=True) on the running simulation.
 
     live_approval=True: Tier 3 waits for real operator approval via GET /approvals/{incident_id}
     (approve or deny with scripts/operator_cli.py) instead of a fixed operator_delay timeout.
+    use_modbus=True: starts a local Modbus TCP VirtualPLC wrapping FactorySimPy and executes every
+    Tier 2 isolate, Tier 3 safe state, precondition check, and resume over Modbus TCP (FC01/03/05).
     """
     s = settings or load_settings()
     env = simpy.rt.RealtimeEnvironment(factor=factor, strict=False) if factor > 0 else simpy.Environment()
@@ -67,7 +74,14 @@ def run_live(attack="drift", topology="parallel", until=100, seed=0, factor=1.0,
     labels = []
     if attack and attack != "none":
         env.process(ATTACKS[attack](env, labels, nodes))
-    control = LineControl(env, nodes)
+    plc = None
+    if use_modbus:
+        plc = VirtualPLC(env, nodes, host="127.0.0.1", port=0).start()
+        env.process(plc.scan_loop())
+        machines = tuple(k for k in nodes if k.startswith("MACHINE"))
+        control = ModbusLineControl(env, host=plc.host, port=plc.port, machines=machines)
+    else:
+        control = LineControl(env, nodes)
     run_tag = uuid.uuid4().hex[:6]
 
     client = None
@@ -94,6 +108,8 @@ def run_live(attack="drift", topology="parallel", until=100, seed=0, factor=1.0,
         yield env.timeout(s["operator_delay"])
         while acted_tier.get(inc_id) == tier:
             control.restore_baseline()
+            if use_modbus:
+                yield env.timeout(0.2)  # allow VirtualPLC scan cycle to apply baseline coil
             window_start = env.now
             yield env.timeout(s["correlation_window"])
             if acted_tier.get(inc_id) != tier:
@@ -102,6 +118,8 @@ def run_live(attack="drift", topology="parallel", until=100, seed=0, factor=1.0,
                 if tier == 3 and control.stopped_at is not None:
                     before = alert_counts.get(inc_id, 0)
                     control.resume()
+                    if use_modbus:
+                        yield env.timeout(0.2)  # allow VirtualPLC scan cycle to apply resume coil
                     probe_s = s.get("probe_window", s["correlation_window"])
                     elapsed = 0.0
                     clean = True
@@ -180,13 +198,22 @@ def run_live(attack="drift", topology="parallel", until=100, seed=0, factor=1.0,
                 active_tier[inc_id] = 3
                 env.process(_do_safe_state(inc_id))
 
-    env.process(detector(env, nodes, on_alert, authorized_stops=lambda: control.held.keys(), seed=seed))
-    _log(f"LIVE BRIDGE START: attack={attack}, topology={topology}, speed={1/factor:.0f}x" if factor > 0
-         else f"LIVE BRIDGE START: attack={attack}, topology={topology}")
+    if use_modbus:
+        env.process(modbus_detector(env, control, on_alert))
+    else:
+        env.process(detector(env, nodes, on_alert, authorized_stops=lambda: control.held.keys(), seed=seed))
+    mode = f", modbus={plc.host}:{plc.port}" if plc is not None else ""
+    _log(f"LIVE BRIDGE START: attack={attack}, topology={topology}, speed={1/factor:.0f}x{mode}" if factor > 0
+         else f"LIVE BRIDGE START: attack={attack}, topology={topology}{mode}")
+    modbus_stats = None
     try:
         with quiet():
             env.run(until=until)
     finally:
+        if plc is not None:
+            modbus_stats = {"client": control.stats(), "plc": plc.stats()}
+            control.close()
+            plc.stop()
         if client is not None:
             client.close()
 
@@ -197,15 +224,23 @@ def run_live(attack="drift", topology="parallel", until=100, seed=0, factor=1.0,
     degraded = min(sum(1 for m in machines for d in m.stats["processing_delay"] if not BAND[0] <= d <= BAND[1]),
                    max(0, received - bad))
     good = received - bad - degraded
+    mb_note = (f" | modbus_pkts={modbus_stats['client']['total_packets']} "
+               f"(fc03={modbus_stats['client']['fc03']}, fc05={modbus_stats['client']['fc05']}, "
+               f"p99={modbus_stats['client']['p99_rtt_ms']:.2f} ms)") if modbus_stats else ""
     _log(f"LIVE BRIDGE DONE: good={good} degraded={degraded} bad={bad} | alerts_sent={len(rtts)} "
-         f"| median_rtt={(sorted(rtts)[len(rtts)//2] if rtts else 0):.1f} ms")
-    return {"good": good, "degraded": degraded, "bad": bad, "alerts_sent": len(rtts),
-            "rtts_ms": rtts, "acted_tier": acted_tier, "timeline": timeline}
+         f"| median_rtt={(sorted(rtts)[len(rtts)//2] if rtts else 0):.1f} ms{mb_note}")
+    out = {"good": good, "degraded": degraded, "bad": bad, "alerts_sent": len(rtts),
+           "rtts_ms": rtts, "acted_tier": acted_tier, "timeline": timeline}
+    if modbus_stats is not None:
+        out["modbus"] = modbus_stats
+    return out
 
 
 if __name__ == "__main__":
-    argv = [a for a in sys.argv[1:] if a != "--live-approval"]
+    flags = {"--live-approval", "--modbus"}
+    argv = [a for a in sys.argv[1:] if a not in flags]
     use_live_approval = "--live-approval" in sys.argv[1:]
+    use_modbus = "--modbus" in sys.argv[1:]
     attack = argv[0] if len(argv) > 0 else "drift"
     topology = argv[1] if len(argv) > 1 else "parallel"
     factor = float(argv[2]) if len(argv) > 2 else 1.0
@@ -215,4 +250,4 @@ if __name__ == "__main__":
         os.environ["TLS_CA_CERT"] = "/certs/ca.crt"
         os.environ["TLS_CLIENT_CERT"] = "/certs/detector.crt"
         os.environ["TLS_CLIENT_KEY"] = "/certs/detector.key"
-    run_live(attack=attack, topology=topology, factor=factor, live_approval=use_live_approval)
+    run_live(attack=attack, topology=topology, factor=factor, live_approval=use_live_approval, use_modbus=use_modbus)

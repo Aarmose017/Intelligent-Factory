@@ -88,6 +88,9 @@ Verify mTLS, run the live end-to-end simulation bridge, interactive Tier 3 opera
     # Live real-time FactorySimPy -> mTLS Receiver -> Live LineControl (parallel 2-machine line)
     docker compose exec receiver python -m sim.live drift parallel
 
+    # Closed-loop Modbus TCP mode (all telemetry polled via FC 03 registers, all actuators driven via FC 05 coils)
+    docker compose exec receiver python -m sim.live drift parallel 1.0 --modbus
+
     # Live interactive Tier 3 approval demo (run skip_step in terminal 1, approve/deny in terminal 2):
     docker compose exec receiver python -m sim.live skip_step parallel 1.0 --live-approval
     docker compose exec receiver python scripts/operator_cli.py watch --operator aykhan
@@ -125,6 +128,7 @@ The submitted showcase poster is `poster/TeamA_IntelligentFactory_Poster_36x48.p
     receiver/           FastAPI receiver (alerts + Tier 3 approval gate), offline folder replay, external watchdog
     stub/               alert sender supporting X-Alert-Key and mTLS
     actions/            reversible isolate, drain-to-idle safe state, baseline verification and recovery
+    ot/                 Modbus TCP (v1.1b3) codec, hardened server/client, and FactorySimPy VirtualPLC bridge
     sim/                single & parallel FactorySimPy lines, 5 ATT&CK + 3 evasion attacks, detector, scenario, replay & live bridge
     ui/                 read-only dashboard server (CSP + security headers) and single-page UI
     scripts/            verify_log.py, gen_certs.py, operator_cli.py, redteam_demo.py, bench_latency.py, check_factorysimpy.py

@@ -93,13 +93,17 @@ class LineControl:
                 self.env.process(s.behaviour())
             self.stopped_at = None
 
-    def _release(self):
-        for machine_id, requests in self.held.items():
+    def release_machine(self, machine_id):
+        """Release worker slots for a single isolated machine without affecting other machines or safe state."""
+        requests = self.held.pop(machine_id, None)
+        if requests is not None:
             for r in requests:
-                r.cancel()  # a request still queued has to be withdrawn, release() alone leaves it waiting
+                r.cancel()
                 self.machines[machine_id].worker_thread.release(r)
-        self.held.clear()
-        for ev in self._released.values():
-            if not ev.triggered:
-                ev.succeed()
-        self._released.clear()
+        ev = self._released.pop(machine_id, None)
+        if ev is not None and not ev.triggered:
+            ev.succeed()
+
+    def _release(self):
+        for machine_id in list(self.held):
+            self.release_machine(machine_id)
