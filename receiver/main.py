@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 import os
 import pathlib
 import threading
@@ -13,6 +14,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from engine.incidents import move
 from engine.log import _finite, now, write
 from engine.policy import DEFAULT_PATH, load_composite_rules, load_policy, load_settings
 from engine.respond import Responder
@@ -36,14 +38,17 @@ def _load_viewer_key():
 RULES = load_policy()
 COMPOSITE_RULES = load_composite_rules()
 SETTINGS = load_settings()
+_env_allowed = os.environ.get("ALLOWED_SUBSYSTEMS")
+if _env_allowed:
+    SETTINGS["allowed_subsystems"] = [s.strip() for s in _env_allowed.split(",") if s.strip()]
 # Which policy made the decisions: logged at startup, tagged on live decisions and shown on /health.
 POLICY_SHA256 = hashlib.sha256(pathlib.Path(DEFAULT_PATH).read_bytes()).hexdigest()
 # Shared secret Team B sends in the X-Alert-Key header. Read from the environment, never stored in the repo.
 # Set REQUIRE_AUTH=1 (as in Docker Compose) to fail closed if ALERT_KEY is missing.
-KEY = os.environ.get("ALERT_KEY") or None
+KEY = (os.environ.get("ALERT_KEY") or "").strip() or None
 # Separate secret for human operators approving/denying Tier 3 safe-state requests (separation of duties:
 # a compromised detector holding ALERT_KEY cannot self-approve a Tier 3 plant stop).
-OPERATOR_KEY = os.environ.get("OPERATOR_KEY") or None
+OPERATOR_KEY = (os.environ.get("OPERATOR_KEY") or "").strip() or None
 # Optional read-only key (auto-generated into /certs/viewer.token in Docker) for GET /approvals only.
 VIEWER_KEY = _load_viewer_key()
 MAX_BODY_BYTES = 16_384
@@ -70,15 +75,45 @@ def _key_matches(actual, expected):
     return bool(actual and expected) and hmac.compare_digest(actual.encode(), expected.encode())
 
 
+class _DuplicateKeyError(ValueError):
+    pass
+
+
+def _reject_dup_keys(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise _DuplicateKeyError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _sec_headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
+
+
 def verify_startup_security():
     """Enforce optional expected policy hash and fail-closed auth flag at startup."""
     expected = os.environ.get("EXPECTED_POLICY_SHA256")
     if expected and not hmac.compare_digest(expected.strip().lower(), POLICY_SHA256.lower()):
         raise RuntimeError(f"policy sha256 mismatch: expected {expected[:12]}..., got {POLICY_SHA256[:12]}...")
-    if os.environ.get("REQUIRE_AUTH") == "1" and not KEY:
+    if KEY is not None and not KEY.strip():
+        raise RuntimeError("ALERT_KEY cannot be blank or whitespace-only")
+    if OPERATOR_KEY is not None and not OPERATOR_KEY.strip():
+        raise RuntimeError("OPERATOR_KEY cannot be blank or whitespace-only")
+    if VIEWER_KEY is not None and not VIEWER_KEY.strip():
+        raise RuntimeError("VIEWER_KEY cannot be blank or whitespace-only")
+    if os.environ.get("REQUIRE_AUTH") == "1" and not (KEY and KEY.strip()):
         raise RuntimeError("REQUIRE_AUTH=1 is set but ALERT_KEY is missing")
     if KEY and OPERATOR_KEY and hmac.compare_digest(KEY.encode(), OPERATOR_KEY.encode()):
         raise RuntimeError("OPERATOR_KEY must be distinct from ALERT_KEY (separation of duties)")
+    if VIEWER_KEY and KEY and hmac.compare_digest(VIEWER_KEY.encode(), KEY.encode()):
+        raise RuntimeError("VIEWER_KEY must be distinct from ALERT_KEY (separation of duties)")
+    if VIEWER_KEY and OPERATOR_KEY and hmac.compare_digest(VIEWER_KEY.encode(), OPERATOR_KEY.encode()):
+        raise RuntimeError("VIEWER_KEY must be distinct from OPERATOR_KEY (separation of duties)")
 
 
 @asynccontextmanager
@@ -92,8 +127,22 @@ async def lifespan(app):
 app = FastAPI(title="Factory response layer", lifespan=lifespan)
 
 
-def _reject(request, alert, status, reason, **extra):
-    """Return an error JSONResponse and log the rejection, capping disk writes during unauthenticated floods."""
+def _sanitize_rejected_alert(body):
+    """Keep only bounded scalar identifier fields from unvalidated rejected bodies so 422 logs cannot bloat disk."""
+    if not isinstance(body, dict):
+        return {}
+    out = {}
+    for key in ("alert_id", "incident_class", "affected_subsystem", "confidence"):
+        val = body.get(key)
+        if isinstance(val, str):
+            out[key] = val[:256] + ("..." if len(val) > 256 else "")
+        elif isinstance(val, (int, float)) and not isinstance(val, bool):
+            out[key] = val
+    return out
+
+
+def _log_rejection(request, alert, reason, **extra):
+    """Write a rejection audit entry subject to MAX_REJECT_LOGS_PER_SEC so floods cannot exhaust disk."""
     global _reject_suppressed
     now_mono = time.monotonic()
     should_log = False
@@ -111,8 +160,14 @@ def _reject(request, alert, status, reason, **extra):
     if should_log:
         if dropped:
             extra["suppressed_rejects"] = dropped
-        write(alert, None, request.state.received_at, event="rejected", reason=reason, **extra)
-    return JSONResponse({"detail": reason}, status_code=status)
+        write(_sanitize_rejected_alert(alert), None, request.state.received_at,
+              event="rejected", reason=reason, **extra)
+
+
+def _reject(request, alert, status, reason, **extra):
+    """Return an error JSONResponse and log the rejection, capping disk writes during floods."""
+    _log_rejection(request, alert, reason, **extra)
+    return _sec_headers(JSONResponse({"detail": reason}, status_code=status))
 
 
 def _log_expired(expired_rows):
@@ -168,16 +223,22 @@ async def stamp_arrival(request: Request, call_next):
                 return _reject(request, {}, 413, "request body too large")
             chunks.append(chunk)
         request._body = b"".join(chunks)
-    return await call_next(request)
+        if request._body:
+            try:
+                json.loads(request._body.decode("utf-8"), object_pairs_hook=_reject_dup_keys)
+            except _DuplicateKeyError as exc:
+                return _reject(request, {}, 422, str(exc))
+            except (UnicodeDecodeError, ValueError, RecursionError):
+                pass  # non-duplicate parse errors fall through to FastAPI's validation handler
+    return _sec_headers(await call_next(request))
 
 
 @app.exception_handler(RequestValidationError)
 async def log_rejected(request: Request, exc):
-    # A body we refuse still gets a log line, otherwise bad input leaves no trace. It keeps whatever alert_id and
-    # class the body had and names the failing fields, so Team B can tell which alert broke the contract and why.
+    # A body we refuse still gets a log line (rate-capped and field-bounded to prevent log-flood/amplification),
+    # naming the failing fields so Team B can tell which alert broke the contract and why.
     fields = sorted({".".join(map(str, e["loc"][1:])) or "body" for e in exc.errors()})
-    write(exc.body if isinstance(exc.body, dict) else {}, None, request.state.received_at, event="rejected",
-          reason="request body failed validation", fields=fields)
+    _log_rejection(request, exc.body, "request body failed validation", fields=fields)
     # The reply names what failed but never echoes the sender's input: echoing NaN/Infinity or a deeply nested body
     # crashed the encoder into a 500. loc, type and msg are enough for Team B to fix the alert.
     errors = [{k: v for k, v in e.items() if k != "input"} for e in exc.errors()]
@@ -265,6 +326,13 @@ def decide_approval(body: ApprovalDecision, request: Request,
             raise HTTPException(404, "no tier 3 approval for this incident")
         if err is not None:
             raise HTTPException(409, f"approval is {err.replace('_', ' ')}")
+        if row["status"] == "denied":
+            # Resolve the live incident at denial time so an attacker cannot keep a denied incident
+            # permanently open (and suppressing future Tier 3 alerts) by dripping alerts inside the window.
+            inc = next((i for i in RESPONDER.incidents.all if i["id"] == incident_id), None)
+            if inc is not None and inc["state"] != "resolved":
+                move(inc, "resolved", wall_now)
+                STORE.save_incident(inc)
         event = "operator_confirmed" if row["status"] == "approved" else "operator_denied"
         write(
             {"alert_id": row["alert_id"], "incident_class": row["incident_class"],

@@ -12,11 +12,23 @@ def _number(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+def _load_yaml_doc(path):
+    with open(path, encoding="utf-8") as f:
+        doc = yaml.safe_load(f)
+    if not isinstance(doc, dict):
+        raise ValueError(f"policy file {path} must be a YAML mapping")
+    return doc
+
+
 def load_policy(path=DEFAULT_PATH):
     """Read the policy table from YAML. Called once at startup, so a broken rule fails here, not mid-attack."""
-    with open(path) as f:
-        rules = yaml.safe_load(f)["rules"]
+    doc = _load_yaml_doc(path)
+    rules = doc.get("rules")
+    if not isinstance(rules, list):
+        raise ValueError("policy rules must be a list")
     for i, r in enumerate(rules, 1):
+        if not isinstance(r, dict):
+            raise ValueError(f"policy rule {i}: must be a mapping")
         if not isinstance(r.get("incident_class"), str):
             raise ValueError(f"policy rule {i}: incident_class must be a name, got {r.get('incident_class')!r}")
         if not (_number(r.get("min_confidence")) and 0 <= r["min_confidence"] <= 1):
@@ -28,8 +40,7 @@ def load_policy(path=DEFAULT_PATH):
 
 def load_settings(path=DEFAULT_PATH):
     """Timings and limits from the same file, validated at startup so broken config fails loudly."""
-    with open(path) as f:
-        s = yaml.safe_load(f)["settings"]
+    s = _load_yaml_doc(path).get("settings")
     if not isinstance(s, dict):
         raise ValueError("policy settings must be a mapping")
     for key in ("correlation_window", "check_period"):
@@ -53,6 +64,9 @@ def load_settings(path=DEFAULT_PATH):
     age = s.get("max_alert_age_s")
     if age is not None and not (_number(age) and age > 0):
         raise ValueError(f"policy setting max_alert_age_s must be null or > 0, got {age!r}")
+    allowed = s.get("allowed_subsystems")
+    if allowed is not None and (not isinstance(allowed, list) or not all(isinstance(x, str) and x.strip() for x in allowed)):
+        raise ValueError(f"policy setting allowed_subsystems must be null or a list of names, got {allowed!r}")
     return s
 
 
@@ -74,8 +88,7 @@ def pick_tier(alert, rules):
 
 def load_composite_rules(path=DEFAULT_PATH):
     """Read and validate optional cross-class and sustained-anomaly escalation rules."""
-    with open(path) as f:
-        raw = yaml.safe_load(f).get("composite_rules") or []
+    raw = _load_yaml_doc(path).get("composite_rules") or []
     if not isinstance(raw, list):
         raise ValueError("composite_rules must be a list")
     for i, r in enumerate(raw, 1):
@@ -104,14 +117,30 @@ def load_composite_rules(path=DEFAULT_PATH):
     return raw
 
 
-def pick_composite(inc, alert, all_incidents, composite_rules, window, now):
-    """Return the highest-tier composite rule triggered by this alert + open incident state, or None."""
+def pick_composite(inc, alert, all_incidents, composite_rules, window, now, rules=None):
+    """Return the highest-tier composite rule triggered by this alert + open incident state, or None.
+
+    Enforces minimum confidence floors so zero/sub-floor noise alerts can never escalate to Tier 2+:
+    - Incoming alert must meet the composite rule's min_confidence (or the lowest floor configured for
+      target_class in `rules` when omitted).
+    - Cross-class partner incidents must have actually matched a rule (`technique is not None`).
+    - Sustained rules require qualified alerts meeting the target class floor (`qualified_alerts` / `first_qualified_at`).
+    """
     if not composite_rules or not _number(alert.get("confidence")):
         return None
     cls = alert.get("incident_class")
+    conf = alert["confidence"]
+    class_floor = None
+    if rules:
+        floors = [r["min_confidence"] for r in rules if r["incident_class"] == cls]
+        if floors:
+            class_floor = min(floors)
     matches = []
     for cr in composite_rules:
         if cr["target_class"] != cls:
+            continue
+        floor = cr.get("min_confidence", class_floor)
+        if floor is not None and conf < floor:
             continue
         if cr["kind"] == "cross_class":
             same_sub = cr.get("scope", "same_subsystem") == "same_subsystem"
@@ -119,6 +148,7 @@ def pick_composite(inc, alert, all_incidents, composite_rules, window, now):
                 other is not inc
                 and other["incident_class"] == cr["with_class"]
                 and other["state"] != "resolved"
+                and other.get("technique") is not None
                 and now - other["last_alert"] <= window
                 and (not same_sub or other["subsystem"] == inc["subsystem"])
                 for other in all_incidents
@@ -126,8 +156,11 @@ def pick_composite(inc, alert, all_incidents, composite_rules, window, now):
             if partner:
                 matches.append(cr)
         elif cr["kind"] == "sustained":
+            q_alerts = inc.get("qualified_alerts", inc["alerts"])
+            q_opened = inc.get("first_qualified_at", inc["opened_at"])
             if (inc["state"] == "open"
-                    and now - inc["opened_at"] >= cr["min_duration_s"]
-                    and inc["alerts"] >= cr.get("min_alerts", 1)):
+                    and q_opened is not None
+                    and now - q_opened >= cr["min_duration_s"]
+                    and q_alerts >= cr.get("min_alerts", 1)):
                 matches.append(cr)
     return max(matches, key=lambda r: r["tier"]) if matches else None

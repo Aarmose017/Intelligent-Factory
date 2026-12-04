@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import json
 import os
 import pathlib
-import statistics
 import sys
 import time
 import uuid
@@ -27,6 +26,8 @@ def _pct(sorted_vals, p):
 
 
 def main(n=200):
+    if n < 1:
+        sys.exit("count must be >= 1")
     in_docker = pathlib.Path("/certs/ca.crt").exists()
     url = os.environ.get("ALERT_URL", "https://127.0.0.1:8000/alert" if in_docker else "http://127.0.0.1:8000/alert")
     key = os.environ.get("ALERT_KEY", "")
@@ -73,7 +74,7 @@ def main(n=200):
     decision_ms = []
     log_path = ROOT / "logs" / "response.jsonl"
     if log_path.exists():
-        for line in log_path.read_text(encoding="utf-8").splitlines():
+        for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 row = json.loads(line)
             except ValueError:

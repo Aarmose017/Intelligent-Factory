@@ -42,7 +42,9 @@ class StateStore:
                     last_alert REAL NOT NULL,
                     resolved_at REAL,
                     alerts INTEGER NOT NULL,
-                    actions_json TEXT NOT NULL
+                    actions_json TEXT NOT NULL,
+                    qualified_alerts INTEGER,
+                    first_qualified_at REAL
                 );
                 CREATE TABLE IF NOT EXISTS approvals (
                     incident_id INTEGER PRIMARY KEY,
@@ -64,6 +66,11 @@ class StateStore:
                 );
                 """
             )
+            cols = {r[1] for r in self.conn.execute("PRAGMA table_info(incidents)").fetchall()}
+            if "qualified_alerts" not in cols:
+                self.conn.execute("ALTER TABLE incidents ADD COLUMN qualified_alerts INTEGER")
+            if "first_qualified_at" not in cols:
+                self.conn.execute("ALTER TABLE incidents ADD COLUMN first_qualified_at REAL")
 
     def close(self):
         self.conn.close()
@@ -99,8 +106,9 @@ class StateStore:
             self.conn.execute(
                 """
                 INSERT INTO incidents (id, incident_class, subsystem, state, tier, technique,
-                                       opened_at, last_alert, resolved_at, alerts, actions_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                       opened_at, last_alert, resolved_at, alerts, actions_json,
+                                       qualified_alerts, first_qualified_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     state=excluded.state,
                     tier=excluded.tier,
@@ -108,7 +116,9 @@ class StateStore:
                     last_alert=excluded.last_alert,
                     resolved_at=excluded.resolved_at,
                     alerts=excluded.alerts,
-                    actions_json=excluded.actions_json
+                    actions_json=excluded.actions_json,
+                    qualified_alerts=excluded.qualified_alerts,
+                    first_qualified_at=excluded.first_qualified_at
                 """,
                 (
                     inc["id"],
@@ -122,11 +132,31 @@ class StateStore:
                     inc.get("resolved_at"),
                     inc["alerts"],
                     json.dumps(inc["actions"]),
+                    inc.get("qualified_alerts"),
+                    inc.get("first_qualified_at"),
                 ),
             )
 
-    def load_incidents(self):
-        rows = self.conn.execute("SELECT * FROM incidents ORDER BY id ASC").fetchall()
+    def prune_incidents(self, keep_ids):
+        """Remove evicted incidents from SQLite (preserving keep_ids and any incident referenced by approvals)."""
+        if not keep_ids:
+            return
+        with self.conn:
+            rows = self.conn.execute("SELECT id FROM incidents").fetchall()
+            appr_ids = {r[0] for r in self.conn.execute("SELECT incident_id FROM approvals").fetchall()}
+            protected = set(keep_ids) | appr_ids
+            drop = [(r[0],) for r in rows if r[0] not in protected]
+            if drop:
+                self.conn.executemany("DELETE FROM incidents WHERE id = ?", drop)
+
+    def load_incidents(self, limit=None):
+        if limit is None:
+            rows = self.conn.execute("SELECT * FROM incidents ORDER BY id ASC").fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM (SELECT * FROM incidents ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+                (limit,),
+            ).fetchall()
         out = []
         for r in rows:
             inc = {
@@ -144,6 +174,10 @@ class StateStore:
             }
             if r["resolved_at"] is not None:
                 inc["resolved_at"] = r["resolved_at"]
+            if r["qualified_alerts"] is not None:
+                inc["qualified_alerts"] = r["qualified_alerts"]
+            if r["first_qualified_at"] is not None:
+                inc["first_qualified_at"] = r["first_qualified_at"]
             out.append(inc)
         return out
 

@@ -6,6 +6,7 @@ An unknown incident_class is not a schema error: it is logged as no rule matched
 """
 from datetime import datetime
 from typing import Annotated, Literal
+import unicodedata
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
@@ -18,12 +19,21 @@ def _utc_iso(s):
 
 
 def _no_control_chars(s):
-    if any(ord(c) < 32 or ord(c) == 127 for c in s):
-        raise ValueError("text fields cannot contain ASCII control characters")
+    for c in s:
+        cat = unicodedata.category(c)
+        if cat.startswith("C") or cat in ("Zl", "Zp"):
+            raise ValueError("text fields cannot contain control, format/bidi, or line-separator characters")
     return s
 
 
-Text = Annotated[str, Field(strict=True, min_length=1, max_length=128), AfterValidator(_no_control_chars)]
+def _trimmed_identifier(s):
+    _no_control_chars(s)
+    if not s.strip() or s != s.strip():
+        raise ValueError("identifier fields cannot be blank or have leading/trailing whitespace")
+    return s
+
+
+Text = Annotated[str, Field(strict=True, min_length=1, max_length=128), AfterValidator(_trimmed_identifier)]
 SafeOptionalText = Annotated[str, Field(strict=True, max_length=256), AfterValidator(_no_control_chars)]
 Timestamp = Annotated[str, Field(strict=True, max_length=64), AfterValidator(_utc_iso)]
 

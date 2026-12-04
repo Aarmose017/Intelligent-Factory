@@ -23,8 +23,11 @@ def alive(url):
     try:
         ctx = tls_context()
         r = httpx.get(url, timeout=2, verify=ctx) if ctx is not None else httpx.get(url, timeout=2)
-        return r.status_code == 200
-    except httpx.HTTPError:
+        if r.status_code != 200:
+            return False
+        data = r.json()
+        return isinstance(data, dict) and data.get("status") == "ok"
+    except (httpx.HTTPError, OSError, ValueError):
         return False
 
 

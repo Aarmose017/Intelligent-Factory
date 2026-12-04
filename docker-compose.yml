@@ -16,6 +16,7 @@ services:
     command: ["python", "scripts/gen_certs.py", "--split", "/certs"]
     volumes:
       - certs_receiver:/certs/receiver
+      - certs_collector:/certs/collector
       - certs_watchdog:/certs/watchdog
       - certs_dashboard:/certs/dashboard
     read_only: true
@@ -23,11 +24,56 @@ services:
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
 
+  log-collector:
+    build: .
+    depends_on:
+      cert-init:
+        condition: service_completed_successfully
+    command:
+      - uvicorn
+      - collector.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8001"
+      - --ssl-keyfile
+      - /certs/collector.key
+      - --ssl-certfile
+      - /certs/collector.crt
+      - --ssl-ca-certs
+      - /certs/ca.crt
+      - --ssl-cert-reqs
+      - "2"
+    environment:
+      REQUIRE_AUTH: "1"
+      WORM_DIR: "/app/worm"
+    volumes:
+      - logs_worm:/app/worm
+      - certs_collector:/certs:ro
+    networks:
+      - ot_internal
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import httpx; from engine.tls import tls_context; r=httpx.get('https://127.0.0.1:8001/health', verify=tls_context('/certs/ca.crt','/certs/collector-reader.crt','/certs/collector-reader.key'), timeout=2); assert r.status_code==200 and r.json().get('status')=='ok'"
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
   receiver:
     build: .
     depends_on:
       cert-init:
         condition: service_completed_successfully
+      log-collector:
+        condition: service_healthy
     command:
       - uvicorn
       - receiver.main:app
@@ -48,6 +94,7 @@ services:
       ALERT_KEY: "${ALERT_KEY:?set ALERT_KEY before docker compose up}"
       OPERATOR_KEY: "${OPERATOR_KEY:?set OPERATOR_KEY before docker compose up}"
       STATE_DB: "/app/logs/state.db"
+      LOG_COLLECTOR_URL: "https://log-collector:8001/ingest"
     ports:
       - "127.0.0.1:8443:8000"
     volumes:
@@ -126,5 +173,7 @@ networks:
 
 volumes:
   certs_receiver:
+  certs_collector:
   certs_watchdog:
   certs_dashboard:
+  logs_worm:

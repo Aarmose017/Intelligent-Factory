@@ -46,6 +46,8 @@ def run(attack=None, until=150, seed=0, topology="single", false_positive_rate=0
 if __name__ == "__main__":
     log.LOG = log.LOG.parent / "scenario.jsonl"  # keep simulation runs out of the live receiver's log
     attack = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "none" else None
+    if attack is not None and attack not in ATTACKS:
+        sys.exit(f"unknown attack {attack!r}; choose from {', '.join(ATTACKS)}, none")
     topology = sys.argv[2] if len(sys.argv) > 2 else "single"
     responder, nodes, labels = run(attack, topology=topology)
     with (log.LOG.parent / "labels.jsonl").open("a", encoding="utf-8") as f:

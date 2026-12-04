@@ -74,7 +74,8 @@ Separately, the log records fields taken from incoming alerts. If those are writ
 - **SHA-256 hash chaining (`engine/log.py`):** every log line records `prev_hash` and `entry_hash` over its canonical JSON payload and resumes cleanly from the tail of disk across restarts.
 - **Tamper verification tool (`scripts/verify_log.py`):** verifies the full chain, rejects empty or truncated logs with zero chained entries (`--allow-empty` to opt out), and pinpoints the exact line number of any modified, inserted, or deleted entry.
 - **Process isolation:** `receiver/watchdog.py` writes to its own `logs/watchdog.jsonl` so separate OS processes never race on `logs/response.jsonl`, and the dashboard container mounts `./logs:/app/logs:ro` read-only.
-- Off-machine shipping to a remote write-once collector remains future work for production deployment.
+- **Separate log collector (`collector/main.py`):** the receiver sends every log line to a collector container that has its own volume (`logs_worm`) and only appends. The collector recomputes each hash and refuses an entry that does not continue its chain, so a wiped or rewritten local log is caught and the earlier copy survives. After a wipe it also refuses the receiver's new chain, so later entries exist only in the local log.
+- The collector runs on the same Docker host as the receiver. It protects against someone who takes over the receiver container, not against someone who controls the host. Shipping to write-once storage on a separate machine remains future work.
 
 ---
 
@@ -85,7 +86,7 @@ Separately, the log records fields taken from incoming alerts. If those are writ
 | Policy edit | Silent downgrade or forced safe mode | Required review on `policy/`, validation on load |
 | Kill the process | Line unprotected or stopped | Decide fail-open vs fail-closed, add supervisor and heartbeat |
 | False alerts | Denial of service via our own defence | Authenticated alerts, replay and rate checks |
-| Log tampering | Evidence erased or forged | Hash-chained entries, off-machine copy |
+| Log tampering | Evidence erased or forged | Hash-chained entries, copy in a separate collector container |
 
 ## Known limits
 

@@ -16,10 +16,16 @@ class Responder:
         self.policy_sha256 = policy_sha256
         self.store = store
         self.composite_rules = load_composite_rules() if composite_rules is None else list(composite_rules)
-        initial = store.load_incidents() if store is not None else None
+        initial = store.load_incidents(limit=max_history) if store is not None else None
         on_save = store.save_incident if store is not None else None
+        on_prune = store.prune_incidents if (store is not None and max_history is not None) else None
+        protected = (
+            set(control.machines) if control is not None
+            else (set(settings["allowed_subsystems"]) if settings.get("allowed_subsystems") else None)
+        )
         self.incidents = Incidents(settings["correlation_window"], line=control is not None,
-                                   initial=initial, on_save=on_save, max_history=max_history)
+                                   initial=initial, on_save=on_save, max_history=max_history,
+                                   protected_subsystems=protected, on_prune=on_prune)
         # Per-tier disruptive timestamps so a Tier 2 flood can never starve Tier 3 emergency safe state;
         # reloaded from SQLite when store is attached so restarts cannot reset the rate-limit budget.
         self.disruptive = {
@@ -42,6 +48,15 @@ class Responder:
             return None
         inc, new = self.incidents.correlate(alert, now)
         rule = pick_tier(alert, self.rules)
+        if rule is not None:
+            inc["qualified_alerts"] = inc.get("qualified_alerts", 0) + 1
+            if inc.get("first_qualified_at") is None:
+                inc["first_qualified_at"] = now
+            if self.store is not None:
+                self.store.save_incident(inc)
+        elif "qualified_alerts" not in inc:
+            inc["qualified_alerts"] = 0
+            inc["first_qualified_at"] = None
         tier, why = rule["tier"] if rule else None, None
         if rule is None and _number(alert.get("confidence")):
             # A readable alert with no rule gets unmatched_tier, capped at the lowest tier
@@ -52,15 +67,20 @@ class Responder:
                 tier = min(unmatched, min(class_tiers)) if class_tiers else unmatched
             why = "no_rule_matched"
         comp = pick_composite(inc, alert, self.incidents.all, self.composite_rules,
-                              self.s["correlation_window"], now)
+                              self.s["correlation_window"], now, rules=self.rules)
         if comp is not None and (tier is None or comp["tier"] > tier):
             rule, tier, why = comp, comp["tier"], comp["name"]
         if tier is not None and tier >= 2:
             limit = self.s["rate_limit"]
             recent = [t for t in self.disruptive[tier] if now - t < limit["per_seconds"]]
             self.disruptive[tier] = recent
-            if self.control and tier == 2 and inc["subsystem"] not in self.control.machines:
-                tier, why = 1, "unknown_subsystem"  # the alert names something we cannot isolate
+            allowed_subs = self.s.get("allowed_subsystems")
+            unknown_sub = (
+                (self.control is not None and inc["subsystem"] not in self.control.machines)
+                or (allowed_subs is not None and inc["subsystem"] not in allowed_subs)
+            )
+            if unknown_sub:
+                tier, why = 1, "unknown_subsystem"  # unknown subsystem cannot isolate, stop the line, or burn budget
             elif len(recent) >= limit["max_actions"]:
                 tier, why = 1, "rate_limited"
         # Suppression: an incident only gets another action when an alert asks for a higher tier than it has,

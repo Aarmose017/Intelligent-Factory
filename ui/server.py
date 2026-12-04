@@ -60,11 +60,54 @@ def _viewer_headers():
     return {"X-Viewer-Key": key} if key else {}
 
 
+_tls_cache = {"key": None, "ctx": None}
+
+
+def _cached_tls_context():
+    paths = (os.environ.get("TLS_CA_CERT"), os.environ.get("TLS_CLIENT_CERT"), os.environ.get("TLS_CLIENT_KEY"))
+    if not paths[0]:
+        return None
+    mtimes = tuple(os.path.getmtime(p) if (p and os.path.exists(p)) else None for p in paths)
+    cache_key = (paths, mtimes)
+    if _tls_cache["key"] != cache_key:
+        _tls_cache["ctx"] = tls_context()
+        _tls_cache["key"] = cache_key
+    return _tls_cache["ctx"]
+
+
+def _tail_lines(path, last):
+    """Read the last `last` non-empty lines from EOF in bounded chunks (O(last) memory for huge logs)."""
+    size = path.stat().st_size
+    if size == 0:
+        return []
+    chunk_size = 65_536
+    pos = size
+    chunks = []
+    newlines = 0
+    with path.open("rb") as f:
+        while pos > 0 and newlines <= last:
+            step = min(chunk_size, pos)
+            pos -= step
+            f.seek(pos)
+            buf = f.read(step)
+            newlines += buf.count(b"\n")
+            chunks.append(buf)
+    data = b"".join(reversed(chunks)).decode("utf-8", errors="replace")
+    lines = data.splitlines()
+    if pos > 0 and lines:
+        lines = lines[1:]  # drop partial first line split across chunk boundary
+    return lines[-last:]
+
+
 def _jsonl(path, last=None):
     if not path.exists():
         return []
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines()[-last if last else 0:]:
+    try:
+        lines = _tail_lines(path, last) if last else path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    for line in lines:
         try:
             rows.append(json.loads(line))
         except ValueError:
@@ -87,7 +130,10 @@ def results():
     path = REPLAY / "results.json"
     if not path.exists():
         raise HTTPException(404, "no results yet, run python -m sim.replay")
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise HTTPException(503, "results file unreadable or currently updating")
 
 
 @app.get("/api/run")
@@ -114,7 +160,7 @@ def log(name: str, last: int = Query(50, ge=1, le=5000)):
 @app.get("/api/health")
 def health():
     try:
-        ctx = tls_context()
+        ctx = _cached_tls_context()
         r = httpx.get(RECEIVER + "/health", timeout=1, verify=ctx) if ctx is not None else httpx.get(RECEIVER + "/health", timeout=1)
         return {"reachable": True, "mtls": ctx is not None, **r.json()}
     except (httpx.HTTPError, ValueError):
@@ -124,7 +170,7 @@ def health():
 @app.get("/api/approvals")
 def approvals():
     try:
-        ctx = tls_context()
+        ctx = _cached_tls_context()
         hdrs = _viewer_headers()
         r = (httpx.get(RECEIVER + "/approvals", headers=hdrs, timeout=1, verify=ctx)
              if ctx is not None else httpx.get(RECEIVER + "/approvals", headers=hdrs, timeout=1))

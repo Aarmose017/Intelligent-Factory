@@ -86,8 +86,9 @@ def cmd_watch(client, base, operator):
             pending = [row for row in r.json() if row["status"] == "pending"]
             for row in pending:
                 iid = row["incident_id"]
-                if iid not in seen_pending:
-                    seen_pending.add(iid)
+                key = (iid, row.get("created_at"))
+                if key not in seen_pending:
+                    seen_pending.add(key)
                     print("\nTIER 3 APPROVAL REQUIRED:")
                     print(_fmt_row(row))
                     ans = input(f"Approve Tier 3 safe-state stop for incident #{iid}? [a=approve / d=deny / s=skip]: ").strip().lower()

@@ -77,7 +77,7 @@ External availability watchdog (fail-open: alerts operator, never stops the line
 
 ## Hardened Docker Compose with mTLS
 
-Runs `cert-init`, `receiver`, `watchdog`, and `dashboard` as non-root, read-only containers (`cap_drop: [ALL]`, `no-new-privileges`, `./policy:ro`, segmented `ot_internal` network) with mandatory X.509 Mutual TLS (`--ssl-cert-reqs 2`), isolated per-service cert volumes (`certs_receiver`, `certs_watchdog`, `certs_dashboard`, with CA private keys destroyed immediately after signing), and `REQUIRE_AUTH=1`:
+Runs `cert-init`, `log-collector`, `receiver`, `watchdog`, and `dashboard` as non-root, read-only containers (`cap_drop: [ALL]`, `no-new-privileges`, `./policy:ro`, segmented `ot_internal` network) with mandatory X.509 Mutual TLS (`--ssl-cert-reqs 2`), isolated per-service cert volumes (`certs_receiver`, `certs_collector`, `certs_watchdog`, `certs_dashboard`, with CA private keys destroyed immediately after signing), a separate append-only log collector container with its own volume (`logs_worm`), and `REQUIRE_AUTH=1`:
 
     $env:ALERT_KEY = "pick-a-secret"           # detector key (compose refuses to start without it)
     $env:OPERATOR_KEY = "pick-another-secret"  # separate operator key for Tier 3 approve/deny
@@ -88,6 +88,9 @@ Verify mTLS, run the live end-to-end simulation bridge, interactive Tier 3 opera
     # Live real-time FactorySimPy -> mTLS Receiver -> Live LineControl (parallel 2-machine line)
     docker compose exec receiver python -m sim.live drift parallel
 
+    # Closed-loop Modbus TCP mode (all telemetry polled via FC 03 registers, all actuators driven via FC 05 coils)
+    docker compose exec receiver python -m sim.live drift parallel 1.0 --modbus
+
     # Live interactive Tier 3 approval demo (run skip_step in terminal 1, approve/deny in terminal 2):
     docker compose exec receiver python -m sim.live skip_step parallel 1.0 --live-approval
     docker compose exec receiver python scripts/operator_cli.py watch --operator aykhan
@@ -97,7 +100,7 @@ Verify mTLS, run the live end-to-end simulation bridge, interactive Tier 3 opera
     # back to back can then merge into the previous run's incident or be rate limited. Restart the receiver
     # between sped-up runs.
 
-    # 8-attack red-team self-test (mTLS, auth, DoS, replay, starvation, self-approval, policy/log tamper)
+    # 9-attack red-team self-test (mTLS, auth, DoS, replay, starvation, self-approval, policy/log tamper, log collector)
     docker compose exec receiver python scripts/redteam_demo.py
 
     # 200-alert live mTLS latency benchmark (p50/p95/p99 RTT & decision_ms vs. factory cycle time)
@@ -123,8 +126,10 @@ The submitted showcase poster is `poster/TeamA_IntelligentFactory_Poster_36x48.p
     policy/             YAML policy table, composite rules, and settings, validated at startup (CODEOWNERS protected)
     engine/             schema, policy, incidents, responder, SQLite state store, hash-chained logger, mTLS context helper
     receiver/           FastAPI receiver (alerts + Tier 3 approval gate), offline folder replay, external watchdog
+    collector/          append-only log collector in its own container, rejects tampered or restarted hash chains
     stub/               alert sender supporting X-Alert-Key and mTLS
     actions/            reversible isolate, drain-to-idle safe state, baseline verification and recovery
+    ot/                 Modbus TCP (v1.1b3) codec, hardened server/client, and FactorySimPy VirtualPLC bridge
     sim/                single & parallel FactorySimPy lines, 5 ATT&CK + 3 evasion attacks, detector, scenario, replay & live bridge
     ui/                 read-only dashboard server (CSP + security headers) and single-page UI
     scripts/            verify_log.py, gen_certs.py, operator_cli.py, redteam_demo.py, bench_latency.py, check_factorysimpy.py

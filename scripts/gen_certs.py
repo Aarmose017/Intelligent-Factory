@@ -56,7 +56,9 @@ def generate(out_dir="certs", split=False):
         sys.exit("openssl not found on PATH. Run via `docker compose up` or install OpenSSL / Git Bash.")
     out = pathlib.Path(out_dir)
     if split:
-        if (out / "receiver" / "receiver.crt").exists() and (out / "dashboard" / "dashboard.crt").exists():
+        if ((out / "receiver" / "receiver.crt").exists()
+                and (out / "dashboard" / "dashboard.crt").exists()
+                and (out / "collector" / "collector.crt").exists()):
             print(f"mTLS split certs already present in {out.resolve()}")
             return
     elif (out / "ca.crt").exists() and (out / "receiver.crt").exists():
@@ -79,11 +81,19 @@ def generate(out_dir="certs", split=False):
             "extendedKeyUsage=serverAuth",
             "subjectAltName=DNS:receiver,DNS:localhost,IP:127.0.0.1",
         ])
+        _issue(work, "collector", "log-collector", ca_crt, ca_key, [
+            "basicConstraints=CA:FALSE",
+            "keyUsage=digitalSignature,keyEncipherment",
+            "extendedKeyUsage=serverAuth",
+            "subjectAltName=DNS:log-collector,DNS:localhost,IP:127.0.0.1",
+        ])
         for client, cn in (
             ("detector", "team-b-detector"),
             ("operator", "ics-operator"),
             ("watchdog", "response-watchdog"),
             ("dashboard", "response-dashboard"),
+            ("shipper", "worm-log-shipper"),
+            ("collector-reader", "worm-log-reader"),
         ):
             _issue(work, client, cn, ca_crt, ca_key, [
                 "basicConstraints=CA:FALSE",
@@ -108,22 +118,32 @@ def generate(out_dir="certs", split=False):
         ca_key.unlink(missing_ok=True)
         rogue_ca_key.unlink(missing_ok=True)
 
-        # Ephemeral read-only viewer token so dashboard can poll GET /approvals without ALERT_KEY or OPERATOR_KEY.
-        viewer_tok = work / "viewer.token"
-        viewer_tok.write_text(secrets.token_hex(32), encoding="utf-8")
-        try:
-            os.chmod(viewer_tok, 0o600)
-        except OSError:
-            pass
+        # Ephemeral per-role tokens (separation of duties):
+        # - viewer.token: read-only GET /approvals for dashboard
+        # - shipper.token: append-only POST /ingest from receiver -> log-collector
+        # - collector_reader.token: read-only GET /verify on log-collector (never given to receiver)
+        for tok_name in ("viewer.token", "shipper.token", "collector_reader.token"):
+            tok = work / tok_name
+            tok.write_text(secrets.token_hex(32), encoding="utf-8")
+            try:
+                os.chmod(tok, 0o600)
+            except OSError:
+                pass
 
         if split:
-            # Least privilege: dashboard and watchdog never receive receiver/detector/operator keys.
+            # Least privilege: each service gets only the keys/tokens needed for its role.
             _copy(work, out / "receiver", [
                 "ca.crt", "receiver.crt", "receiver.key",
                 "detector.crt", "detector.key",
                 "operator.crt", "operator.key",
+                "shipper.crt", "shipper.key",
                 "rogue.crt", "rogue.key",
-                "viewer.token",
+                "viewer.token", "shipper.token",
+            ])
+            _copy(work, out / "collector", [
+                "ca.crt", "collector.crt", "collector.key",
+                "collector-reader.crt", "collector-reader.key",
+                "shipper.token", "collector_reader.token",
             ])
             _copy(work, out / "watchdog", ["ca.crt", "watchdog.crt", "watchdog.key"])
             _copy(work, out / "dashboard", ["ca.crt", "dashboard.crt", "dashboard.key", "viewer.token"])
@@ -131,12 +151,15 @@ def generate(out_dir="certs", split=False):
         else:
             _copy(work, out, [
                 "ca.crt", "receiver.crt", "receiver.key",
+                "collector.crt", "collector.key",
                 "detector.crt", "detector.key",
                 "operator.crt", "operator.key",
                 "watchdog.crt", "watchdog.key",
                 "dashboard.crt", "dashboard.key",
+                "shipper.crt", "shipper.key",
+                "collector-reader.crt", "collector-reader.key",
                 "rogue.crt", "rogue.key",
-                "viewer.token",
+                "viewer.token", "shipper.token", "collector_reader.token",
             ])
             print(f"Generated mTLS certs in {out.resolve()} (CA keys destroyed)")
 

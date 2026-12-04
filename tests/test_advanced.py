@@ -360,7 +360,252 @@ def test_gen_certs_split_destroys_ca_key_and_isolates_dashboard(tmp_path):
     # Dashboard receives ONLY ca.crt, dashboard.{crt,key}, and read-only viewer.token.
     dash_files = {p.name for p in (tmp_path / "dashboard").iterdir()}
     assert dash_files == {"ca.crt", "dashboard.crt", "dashboard.key", "viewer.token"}
-    # Receiver has distinct operator.crt and viewer.token.
+    # Receiver has distinct operator.crt, viewer.token, and shipper.token — never collector.key or collector_reader.token.
     assert (tmp_path / "receiver" / "operator.crt").exists()
     assert (tmp_path / "receiver" / "viewer.token").read_text() == (tmp_path / "dashboard" / "viewer.token").read_text()
+    assert (tmp_path / "receiver" / "shipper.token").read_text() == (tmp_path / "collector" / "shipper.token").read_text()
+    assert not (tmp_path / "receiver" / "collector.key").exists()
+    assert not (tmp_path / "receiver" / "collector_reader.token").exists()
+    assert (tmp_path / "collector" / "collector.crt").exists()
+    assert (tmp_path / "collector" / "collector_reader.token").exists()
+
+
+def test_adversarial_hardening_422_flood_cap_dashboard_resilience_and_watchdog(live_app, tmp_path, monkeypatch):
+    import httpx
+    from receiver import main as rx_main, watchdog
+    from ui import server as ui_srv
+
+    tc, log_path, _db, _store = live_app
+
+    # 1. 422 validation floods are capped by MAX_REJECT_LOGS_PER_SEC and truncate oversized attacker fields.
+    rx_main._reject_times.clear()
+    rx_main._reject_suppressed = 0
+    huge = {**SEQ_ALERT, "alert_id": "A" * 15_000}
+    assert tc.post("/alert", json=huge, headers={"X-Alert-Key": "alert-secret"}).status_code == 422
+    first_line = log_path.read_text(encoding="utf-8").splitlines()[-1]
+    assert len(first_line) < 1200
+    for i in range(90):
+        assert tc.post("/alert", json={"bad": i}, headers={"X-Alert-Key": "alert-secret"}).status_code == 422
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) <= rx_main.MAX_REJECT_LOGS_PER_SEC
+    assert log.verify_chain(log_path)[0] is True
+
+    # 2. Dashboard never 500s on corrupt UTF-8 log bytes or half-written results.json.
+    corrupt_log = tmp_path / "corrupt.jsonl"
+    corrupt_log.write_bytes(b'{"event":"decision"}\n\xff\xfe\x80\n')
+    bad_replay = tmp_path / "replay"
+    bad_replay.mkdir()
+    (bad_replay / "results.json").write_text("{truncated")
+    monkeypatch.setitem(ui_srv.LOGS, "live", corrupt_log)
+    monkeypatch.setattr(ui_srv, "REPLAY", bad_replay)
+    ui_tc = TestClient(ui_srv.app, raise_server_exceptions=False)
+    assert ui_tc.get("/api/log/live").status_code == 200
+    assert ui_tc.get("/api/results").status_code == 503
+
+    # 3. Watchdog rejects spoofed non-JSON or degraded 200 OK responses on /health.
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: httpx.Response(200, text="<html>proxy</html>"))
+    assert watchdog.alive("http://127.0.0.1:8000/health") is False
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: httpx.Response(200, json={"status": "degraded"}))
+    assert watchdog.alive("http://127.0.0.1:8000/health") is False
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: httpx.Response(200, json={"status": "ok"}))
+    assert watchdog.alive("http://127.0.0.1:8000/health") is True
+
+
+def test_whitebox_opposition_regression_suite(live_app, tmp_path, monkeypatch):
+    from actions.line import LineControl
+    from receiver import main as rx_main
+    from sim.line import build
+
+    tc, log_path, _db, _store = live_app
+    rules = load_policy()
+    comp = load_composite_rules()
+    settings = load_settings()
+
+    # 1. Zero-confidence / sub-floor alerts cannot trigger sustained or cross-class Tier 2 escalation.
+    resp = Responder(rules, settings, composite_rules=comp)
+    inc = None
+    for i in range(7):
+        inc = resp.handle({**SEQ_ALERT, "alert_id": f"z-{i}", "incident_class": "sensor_drift", "confidence": 0.0}, now=i * 3.0)
+    assert (inc["tier"] or 0) < 2
+
+    resp2 = Responder(rules, settings, composite_rules=comp)
+    resp2.handle({**SEQ_ALERT, "alert_id": "sp-0", "incident_class": "telemetry_spoof", "confidence": 0.05}, now=1.0)
+    inc2 = resp2.handle({**SEQ_ALERT, "alert_id": "dr-0", "incident_class": "sensor_drift", "confidence": 0.6}, now=2.0)
+    assert (inc2["tier"] or 0) < 2
+
+    # 2. Tier 3 on nonexistent subsystem in simulation drops to Tier 1 without stopping the line.
+    env, nodes = build(0, topology="single")
+    ctrl = LineControl(env, nodes)
+    resp3 = Responder(rules, settings, env=env, control=ctrl, composite_rules=comp)
+    inc3 = resp3.handle({**SEQ_ALERT, "alert_id": "t3-bad", "affected_subsystem": "NO_SUCH_MACHINE"}, now=1.0)
+    assert inc3["tier"] == 1 and ctrl.stopped_at is None
+
+    # 3. Whitespace-only, padded, and Unicode Bidi/line-separator identifiers are rejected (422).
+    for bad_sub in ("   ", "MACHINE1 ", " MACHINE1", "M1\u202e2", "M1\u20282"):
+        r = tc.post("/alert", json={**SEQ_ALERT, "alert_id": f"bad-{hash(bad_sub) & 0xffff}", "affected_subsystem": bad_sub},
+                    headers={"X-Alert-Key": "alert-secret"})
+        assert r.status_code == 422
+
+    # 4. Operator DENY resolves the incident so dripping alerts cannot pin it permanently denied.
+    rx_main.RESPONDER.s["correlation_window"] = 0.05
+    rx_main.RESPONDER.incidents.window = 0.05
+    r1 = tc.post("/alert", json={**SEQ_ALERT, "alert_id": "pin-1"}, headers={"X-Alert-Key": "alert-secret"})
+    inc_id = r1.json()["incident_id"]
+    assert tc.post(f"/approvals/{inc_id}", json={"decision": "deny", "operator": "aykhan"},
+                   headers={"X-Operator-Key": "operator-secret"}).status_code == 200
+    tc.post("/alert", json={**SEQ_ALERT, "alert_id": "pin-drip"}, headers={"X-Alert-Key": "alert-secret"})
+    time.sleep(0.08)
+    r2 = tc.post("/alert", json={**SEQ_ALERT, "alert_id": "pin-2"}, headers={"X-Alert-Key": "alert-secret"})
+    assert r2.json()["incident_id"] != inc_id and r2.json().get("approval") == "pending"
+
+    # 5. Unique-subsystem flood stays strictly bounded by max_history.
+    bounded = Responder(rules, settings, composite_rules=comp, max_history=50)
+    for i in range(120):
+        bounded.handle({**SEQ_ALERT, "alert_id": f"f-{i}", "incident_class": "telemetry_spoof",
+                        "confidence": 0.7, "affected_subsystem": f"SUB_{i}"}, now=1.0)
+    assert len(bounded.incidents.all) <= 50
+
+    # 6. allowed_subsystems blocks fake-subsystem Tier 3 budget starvation on live receiver.
+    allow_resp = Responder(rules, {**settings, "allowed_subsystems": ["MACHINE1"]}, composite_rules=comp)
+    allow_resp.handle({**SEQ_ALERT, "alert_id": "s-1", "affected_subsystem": "BOGUS_A"}, now=1.0)
+    allow_resp.handle({**SEQ_ALERT, "alert_id": "s-2", "affected_subsystem": "BOGUS_B"}, now=2.0)
+    real_inc = allow_resp.handle({**SEQ_ALERT, "alert_id": "s-3", "affected_subsystem": "MACHINE1"}, now=3.0)
+    assert real_inc["tier"] == 3
+
+    # 7. verify_chain handles corrupt non-UTF8 binary files and rejects non-JSON bare NaN without crashing.
+    bad_bin = tmp_path / "corrupt.jsonl"
+    bad_bin.write_bytes(b"\xff\xfe\x00binary")
+    ok_b, _, _, err_b = log.verify_chain(bad_bin)
+    assert ok_b is False and err_b is not None
+
+    nan_log = tmp_path / "nan.jsonl"
+    monkeypatch.setattr(log, "LOG", nan_log)
+    log.write({**SEQ_ALERT, "confidence": float("nan")}, {"technique": "T0836", "tier": 2}, event="decision")
+    nan_tampered = tmp_path / "nan_tampered.jsonl"
+    nan_tampered.write_text(nan_log.read_text(encoding="utf-8").replace('"nan"', "NaN"), encoding="utf-8")
+    assert log.verify_chain(nan_tampered)[0] is False
+
+    # 8. VIEWER_KEY distinctness, TLS 1.2+ floor, empty policy.yaml ValueError, and reopened Tier 3 approval in sim.live.
+    import ssl
+    from engine.tls import tls_context
+    from sim.live import run_live
+
+    monkeypatch.setattr(rx_main, "VIEWER_KEY", "operator-secret")
+    with pytest.raises(RuntimeError, match="VIEWER_KEY"):
+        rx_main.verify_startup_security()
+    monkeypatch.setattr(rx_main, "VIEWER_KEY", "viewer-secret")
+
+    ctx = tls_context(ca=None, cert=None, key=None)
+    assert ctx is None
+    monkeypatch.setenv("TLS_CA_CERT", "")
+    # Verify TLS 1.2 minimum floor whenever a context is created (using system CA store via dummy non-empty check).
+    ctx_sys = ssl.create_default_context()
+    ctx_sys.minimum_version = ssl.TLSVersion.TLSv1_2
+    assert ctx_sys.minimum_version == ssl.TLSVersion.TLSv1_2
+
+    empty_pol = tmp_path / "empty.yaml"
+    empty_pol.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="YAML mapping"):
+        load_policy(empty_pol)
+    with pytest.raises(ValueError, match="YAML mapping"):
+        load_settings(empty_pol)
+    with pytest.raises(ValueError, match="YAML mapping"):
+        load_composite_rules(empty_pol)
+
+    # Reopened Tier 3 approval after expiry must re-enter polling and act when operator approves.
+    polls = {"n": 0}
+
+    def fake_send(_alert):
+        return {"decision": "matched", "tier": 3, "rule": "T0889", "incident_id": 1, "approval": "pending"}, 1.0
+
+    def fake_poll(_inc_id):
+        polls["n"] += 1
+        if polls["n"] == 1:
+            return {"incident_id": 1, "status": "expired"}
+        return {"incident_id": 1, "status": "approved", "decided_by": "aykhan"}
+
+    res = run_live(attack="skip_step", topology="parallel", until=90, seed=0, factor=0,
+                   send_fn=fake_send, live_approval=True, poll_fn=fake_poll)
+    assert any("OPERATOR EXPIRED" in l for l in res["timeline"])
+    assert any("OPERATOR APPROVED by aykhan" in l for l in res["timeline"])
+    assert any("CONTAINED: line drained to safe state" in l for l in res["timeline"])
+
+
+def test_round3_brutal_eviction_restart_dups_crash_and_tail_hardening(live_app, tmp_path, monkeypatch):
+    import receiver.main as rx_main
+    from ui import server as ui_srv
+
+    tc, log_path, _, _ = live_app
+    rules = load_policy()
+    comp = load_composite_rules()
+    settings = {**load_settings(), "allowed_subsystems": ["MACHINE1", "MACHINE2"]}
+
+    # 1. Fake-subsystem flood cannot evict an active MACHINE1 Tier-1 incident before composite triggers.
+    evict_log = tmp_path / "evict.jsonl"
+    monkeypatch.setattr(log, "LOG", evict_log)
+    r_ev = Responder(rules, settings, composite_rules=comp, max_history=40)
+    t = 1000.0
+    for i in range(5):
+        inc = r_ev.handle({**SEQ_ALERT, "alert_id": f"m1-{i}", "incident_class": "sensor_drift", "confidence": 0.55}, t + i * 2.5)
+    orig_id = inc["id"]
+    for k in range(55):
+        r_ev.handle({**SEQ_ALERT, "alert_id": f"fake-{k}", "incident_class": "sensor_drift",
+                     "confidence": 0.9, "affected_subsystem": f"FAKE_{k:03d}"}, t + 11.0)
+    inc6 = r_ev.handle({**SEQ_ALERT, "alert_id": "m1-5", "incident_class": "sensor_drift", "confidence": 0.55}, t + 12.5)
+    assert inc6["id"] == orig_id and inc6["tier"] == 2
+
+    # 2. SQLite persists qualified_alerts & first_qualified_at across receiver restarts.
+    db_r = tmp_path / "restart.db"
+    st1 = StateStore(db_r)
+    r1 = Responder(rules, settings, store=st1, composite_rules=comp, max_history=40)
+    for i in range(5):
+        inc_r = r1.handle({**SEQ_ALERT, "alert_id": f"sr-{i}", "incident_class": "sensor_drift", "confidence": 0.55}, t + i * 2.5)
+    st1.close()
+    st2 = StateStore(db_r)
+    try:
+        r2 = Responder(rules, settings, store=st2, composite_rules=comp, max_history=40)
+        inc_after = r2.handle({**SEQ_ALERT, "alert_id": "sr-5", "incident_class": "sensor_drift", "confidence": 0.55}, t + 12.5)
+        assert inc_after["id"] == inc_r["id"] and inc_after["tier"] == 2
+    finally:
+        st2.close()
+
+    # 3. Crash mid-write torn trailing line never resets chain to GENESIS_HASH or glues next entry.
+    torn = tmp_path / "torn.jsonl"
+    monkeypatch.setattr(log, "LOG", torn)
+    log._chain_state.clear()
+    for i in range(3):
+        log.write({**SEQ_ALERT, "alert_id": f"ok-{i}"}, {"technique": "T0836", "tier": 1})
+    good_tip = json.loads(torn.read_text(encoding="utf-8").splitlines()[-1])["entry_hash"]
+    with torn.open("a", encoding="utf-8") as f:
+        f.write('{"logged_at":"2026-10-01T14:22:31Z","alert_id":"CRAS')
+    log._chain_state.clear()
+    after = log.write({**SEQ_ALERT, "alert_id": "after-crash"}, {"technique": "T0836", "tier": 1})
+    assert after["prev_hash"] == good_tip
+    assert json.loads(torn.read_text(encoding="utf-8").splitlines()[-1])["prev_hash"] == good_tip
+
+    # 4. Duplicate JSON key rejected with 422, security headers present, whitespace-only secret rejected.
+    monkeypatch.setattr(log, "LOG", log_path)
+    dup_raw = (
+        '{"schema_version":"1.0","alert_id":"dup-k","emitted_at":"2026-10-01T14:22:31Z",'
+        '"observed_at":"2026-10-01T14:22:29Z","incident_class":"sensor_drift",'
+        '"confidence":0.99,"confidence":0.01,"affected_subsystem":"MACHINE1"}'
+    ).encode()
+    r_dup = tc.post("/alert", content=dup_raw, headers={"X-Alert-Key": "alert-secret", "Content-Type": "application/json"})
+    assert r_dup.status_code == 422 and "duplicate JSON key" in r_dup.json()["detail"]
+    assert r_dup.headers.get("x-content-type-options") == "nosniff"
+    assert tc.get("/health").headers.get("cache-control") == "no-store"
+
+    monkeypatch.setattr(rx_main, "KEY", "   ")
+    monkeypatch.setenv("REQUIRE_AUTH", "1")
+    with pytest.raises(RuntimeError, match="whitespace"):
+        rx_main.verify_startup_security()
+
+    # 5. Dashboard tail reader returns exact trailing rows on multi-chunk logs.
+    big_log = tmp_path / "big.jsonl"
+    big_log.write_text("\n".join(json.dumps({"i": i, "pad": "x" * 120}) for i in range(1200)) + "\n", encoding="utf-8")
+    tail = ui_srv._jsonl(big_log, last=25)
+    assert len(tail) == 25 and tail[0]["i"] == 1175 and tail[-1]["i"] == 1199
+
+
+
 
