@@ -15,7 +15,8 @@ def move(incident, state, now):
 
 
 class Incidents:
-    def __init__(self, window, line=True, initial=None, on_save=None, max_history=None):
+    def __init__(self, window, line=True, initial=None, on_save=None, max_history=None,
+                 protected_subsystems=None, on_prune=None):
         """line=False: nothing acts on a line (the live receiver today), so no tier contains or resolves an
         incident, and every incident ends when its alerts stop, like tier 0 and 1 do on the line."""
         self.window, self.line = window, line
@@ -23,7 +24,9 @@ class Incidents:
         self._by_key = {i["key"]: i for i in self.all}
         self._next_id = max((i["id"] for i in self.all), default=0) + 1
         self._on_save = on_save
+        self._on_prune = on_prune
         self.max_history = max_history
+        self.protected_subsystems = set(protected_subsystems) if protected_subsystems else None
 
     def _persist(self, inc):
         if self._on_save is not None:
@@ -38,19 +41,27 @@ class Incidents:
                 if i["state"] == "open" and now - i["last_alert"] > self.window:
                     move(i, "resolved", i["last_alert"])
                     self._persist(i)
-        # Evict resolved incidents whose post-resolution window has passed (history remains in SQLite/JSONL).
+        # Evict resolved incidents whose post-resolution window has passed (history remains in JSONL/WORM).
         self.all = [
             i for i in self.all
             if i["state"] != "resolved" or now - i.get("resolved_at", i["last_alert"]) <= self.window
         ]
-        # Hard memory cap against unique-subsystem floods within a single window: evict oldest low-tier first.
+        # Hard memory cap against unique-subsystem floods within a single window:
+        # prioritize protected/allowed subsystems and high-tier incidents so fake subsystems
+        # can never evict an active slow-drip or cross-class incident on a real machine.
         if len(self.all) > self.max_history:
-            high = [i for i in self.all if (i["tier"] or 0) >= 2]
-            low = [i for i in self.all if (i["tier"] or 0) < 2]
-            keep_low = max(0, self.max_history - len(high))
-            kept_ids = {i["id"] for i in (high[-self.max_history:] + (low[-keep_low:] if keep_low else []))}
+            prot = self.protected_subsystems
+
+            def _priority(i):
+                is_prot = 1 if (prot is not None and i["subsystem"] in prot) else 0
+                is_high = 1 if (i["tier"] or 0) >= 2 else 0
+                return (is_prot, is_high, i["last_alert"], i["id"])
+
+            kept_ids = {i["id"] for i in sorted(self.all, key=_priority)[-self.max_history:]}
             self.all = [i for i in self.all if i["id"] in kept_ids]
         self._by_key = {i["key"]: i for i in self.all}
+        if self._on_prune is not None:
+            self._on_prune({i["id"] for i in self.all})
 
     def correlate(self, alert, now):
         """Return (incident, is_new). An alert joins the latest incident with the same class and subsystem

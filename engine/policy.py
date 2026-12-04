@@ -12,11 +12,23 @@ def _number(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+def _load_yaml_doc(path):
+    with open(path, encoding="utf-8") as f:
+        doc = yaml.safe_load(f)
+    if not isinstance(doc, dict):
+        raise ValueError(f"policy file {path} must be a YAML mapping")
+    return doc
+
+
 def load_policy(path=DEFAULT_PATH):
     """Read the policy table from YAML. Called once at startup, so a broken rule fails here, not mid-attack."""
-    with open(path) as f:
-        rules = yaml.safe_load(f)["rules"]
+    doc = _load_yaml_doc(path)
+    rules = doc.get("rules")
+    if not isinstance(rules, list):
+        raise ValueError("policy rules must be a list")
     for i, r in enumerate(rules, 1):
+        if not isinstance(r, dict):
+            raise ValueError(f"policy rule {i}: must be a mapping")
         if not isinstance(r.get("incident_class"), str):
             raise ValueError(f"policy rule {i}: incident_class must be a name, got {r.get('incident_class')!r}")
         if not (_number(r.get("min_confidence")) and 0 <= r["min_confidence"] <= 1):
@@ -28,8 +40,7 @@ def load_policy(path=DEFAULT_PATH):
 
 def load_settings(path=DEFAULT_PATH):
     """Timings and limits from the same file, validated at startup so broken config fails loudly."""
-    with open(path) as f:
-        s = yaml.safe_load(f)["settings"]
+    s = _load_yaml_doc(path).get("settings")
     if not isinstance(s, dict):
         raise ValueError("policy settings must be a mapping")
     for key in ("correlation_window", "check_period"):
@@ -77,8 +88,7 @@ def pick_tier(alert, rules):
 
 def load_composite_rules(path=DEFAULT_PATH):
     """Read and validate optional cross-class and sustained-anomaly escalation rules."""
-    with open(path) as f:
-        raw = yaml.safe_load(f).get("composite_rules") or []
+    raw = _load_yaml_doc(path).get("composite_rules") or []
     if not isinstance(raw, list):
         raise ValueError("composite_rules must be a list")
     for i, r in enumerate(raw, 1):

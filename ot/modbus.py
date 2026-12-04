@@ -9,6 +9,7 @@ Implements Modbus Application Protocol Specification v1.1b3 over TCP:
 
 Wire-compatible with standard Modbus TCP tools (pymodbus, Wireshark mbtcp, MITRE Caldera for OT).
 """
+from collections import OrderedDict
 import socket
 import socketserver
 import struct
@@ -150,14 +151,14 @@ def dispatch_pdu(pdu, handler, counters=None):
 class _ModbusTCPHandler(socketserver.BaseRequestHandler):
     def handle(self):
         srv = self.server
-        if not srv._conn_sem.acquire(blocking=False):
-            return
+        frames_seen = 0
         try:
             while not srv._stop_event.is_set():
                 try:
-                    # Wait up to idle_timeout for the first byte of the next request, then enforce a strict
-                    # per-frame wall-clock deadline so byte-by-byte Slowloris cannot pin a worker slot.
-                    self.request.settimeout(srv.socket_timeout)
+                    # Silent newly connected sockets only get first_frame_timeout (default 1.0 s) and can
+                    # be evicted if slots fill up; once a client completes a valid frame it gets full idle
+                    # socket_timeout while every in-flight frame stays under strict frame_timeout (Slowloris).
+                    self.request.settimeout(srv.first_frame_timeout if frames_seen == 0 else srv.socket_timeout)
                     first = self.request.recv(1)
                     if not first:
                         break
@@ -186,6 +187,10 @@ class _ModbusTCPHandler(socketserver.BaseRequestHandler):
                     with srv._stats_lock:
                         srv._stats["malformed_frames"] += 1
                     break
+                if frames_seen == 0:
+                    with srv._conn_lock:
+                        srv._silent_sockets.pop(self.request, None)
+                frames_seen += 1
                 with srv._stats_lock:
                     srv._stats["requests"] += 1
                     resp_pdu = dispatch_pdu(pdu, srv.modbus_handler, srv._stats)
@@ -197,6 +202,8 @@ class _ModbusTCPHandler(socketserver.BaseRequestHandler):
                 except OSError:
                     break
         finally:
+            with srv._conn_lock:
+                srv._silent_sockets.pop(self.request, None)
             srv._conn_sem.release()
 
 
@@ -204,11 +211,15 @@ class _ThreadingModbusServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address, modbus_handler, max_connections=32, socket_timeout=5.0, frame_timeout=0.5):
+    def __init__(self, server_address, modbus_handler, max_connections=32, socket_timeout=30.0,
+                 frame_timeout=0.5, first_frame_timeout=1.0):
         self.modbus_handler = modbus_handler
         self.socket_timeout = socket_timeout
         self.frame_timeout = frame_timeout
+        self.first_frame_timeout = first_frame_timeout
         self._conn_sem = threading.BoundedSemaphore(max_connections)
+        self._conn_lock = threading.Lock()
+        self._silent_sockets = OrderedDict()
         self._stop_event = threading.Event()
         self._stats_lock = threading.Lock()
         self._stats = {
@@ -220,17 +231,52 @@ class _ThreadingModbusServer(socketserver.ThreadingTCPServer):
             "exceptions": 0,
             "exception_responses": 0,
             "malformed_frames": 0,
+            "evicted_idle": 0,
         }
         super().__init__(server_address, _ModbusTCPHandler)
+
+    def _evict_one_silent(self):
+        with self._conn_lock:
+            if not self._silent_sockets:
+                return False
+            victim, _ = self._silent_sockets.popitem(last=False)
+        for fn in (lambda: victim.shutdown(socket.SHUT_RDWR), victim.close):
+            try:
+                fn()
+            except OSError:
+                pass
+        with self._stats_lock:
+            self._stats["evicted_idle"] += 1
+        return True
+
+    def process_request(self, request, client_address):
+        # Gate concurrency BEFORE spawning a worker thread; evict an idle 0-frame squatter if full.
+        acquired = self._conn_sem.acquire(blocking=False)
+        if not acquired and self._evict_one_silent():
+            acquired = self._conn_sem.acquire(blocking=True, timeout=0.25)
+        if not acquired:
+            self.shutdown_request(request)
+            return
+        with self._conn_lock:
+            self._silent_sockets[request] = None
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            with self._conn_lock:
+                self._silent_sockets.pop(request, None)
+            self._conn_sem.release()
+            self.shutdown_request(request)
 
 
 class ModbusTCPServer:
     """Background-threaded Modbus TCP server bound strictly to host:port."""
 
-    def __init__(self, modbus_handler, host="127.0.0.1", port=0, max_connections=32, socket_timeout=5.0, frame_timeout=0.5):
+    def __init__(self, modbus_handler, host="127.0.0.1", port=0, max_connections=32, socket_timeout=30.0,
+                 frame_timeout=0.5, first_frame_timeout=1.0):
         self._srv = _ThreadingModbusServer(
             (host, port), modbus_handler, max_connections=max_connections,
             socket_timeout=socket_timeout, frame_timeout=frame_timeout,
+            first_frame_timeout=first_frame_timeout,
         )
         self.host, self.port = self._srv.server_address
         self._thread = None
@@ -290,34 +336,48 @@ class ModbusTCPClient:
 
     def _transact(self, pdu):
         with self._lock:
-            self.connect()
-            self._tx_id = (self._tx_id + 1) & 0xFFFF
-            tx_id = self._tx_id
-            frame = pack_mbap(tx_id, self.unit_id, pdu)
-            t0 = time.perf_counter()
-            self._sock.sendall(frame)
-            header = _recv_exact(self._sock, MBAP_LEN)
-            if not header or len(header) != MBAP_LEN:
-                self.close()
-                raise ModbusError("connection closed while reading MBAP header")
-            r_tx, r_proto, r_len, r_unit = struct.unpack(">HHHB", header)
-            pdu_len = r_len - 1
-            if r_proto != 0 or not (1 <= pdu_len <= MAX_PDU_LEN):
-                self.close()
-                raise ModbusError(f"invalid MBAP response header: proto={r_proto} len={r_len}")
-            resp_pdu = _recv_exact(self._sock, pdu_len)
-            rtt_ms = (time.perf_counter() - t0) * 1000.0
-            if not resp_pdu or len(resp_pdu) != pdu_len:
-                self.close()
-                raise ModbusError("truncated Modbus response PDU")
-            if r_tx != tx_id or r_unit != self.unit_id:
-                self.close()
-                raise ModbusError(f"mismatched Modbus response: tx={r_tx}/{tx_id} unit={r_unit}/{self.unit_id}")
-            self.rtts_ms.append(rtt_ms)
-            if resp_pdu[0] & 0x80:
-                code = resp_pdu[1] if len(resp_pdu) > 1 else EXC_SLAVE_DEVICE_FAILURE
-                raise ModbusExceptionResponse(resp_pdu[0], code)
-            return resp_pdu
+            for attempt in range(2):
+                reused = self._sock is not None
+                self.connect()
+                self._tx_id = (self._tx_id + 1) & 0xFFFF
+                tx_id = self._tx_id
+                frame = pack_mbap(tx_id, self.unit_id, pdu)
+                t0 = time.perf_counter()
+                try:
+                    self._sock.sendall(frame)
+                    header = _recv_exact(self._sock, MBAP_LEN)
+                except OSError as e:
+                    self.close()
+                    if reused and attempt == 0:
+                        continue  # server closed an idle pooled socket; reconnect cleanly once
+                    raise ModbusError(f"socket error during Modbus transaction: {e}") from e
+                if not header or len(header) != MBAP_LEN:
+                    self.close()
+                    if reused and attempt == 0:
+                        continue
+                    raise ModbusError("connection closed while reading MBAP header")
+                r_tx, r_proto, r_len, r_unit = struct.unpack(">HHHB", header)
+                pdu_len = r_len - 1
+                if r_proto != 0 or not (1 <= pdu_len <= MAX_PDU_LEN):
+                    self.close()
+                    raise ModbusError(f"invalid MBAP response header: proto={r_proto} len={r_len}")
+                try:
+                    resp_pdu = _recv_exact(self._sock, pdu_len)
+                except OSError as e:
+                    self.close()
+                    raise ModbusError(f"socket error reading Modbus PDU: {e}") from e
+                rtt_ms = (time.perf_counter() - t0) * 1000.0
+                if not resp_pdu or len(resp_pdu) != pdu_len:
+                    self.close()
+                    raise ModbusError("truncated Modbus response PDU")
+                if r_tx != tx_id or r_unit != self.unit_id:
+                    self.close()
+                    raise ModbusError(f"mismatched Modbus response: tx={r_tx}/{tx_id} unit={r_unit}/{self.unit_id}")
+                self.rtts_ms.append(rtt_ms)
+                if resp_pdu[0] & 0x80:
+                    code = resp_pdu[1] if len(resp_pdu) > 1 else EXC_SLAVE_DEVICE_FAILURE
+                    raise ModbusExceptionResponse(resp_pdu[0], code)
+                return resp_pdu
 
     def read_coils(self, start, count):
         if not (1 <= count <= 2000):

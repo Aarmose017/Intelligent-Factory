@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 import os
 import pathlib
 import threading
@@ -44,10 +45,10 @@ if _env_allowed:
 POLICY_SHA256 = hashlib.sha256(pathlib.Path(DEFAULT_PATH).read_bytes()).hexdigest()
 # Shared secret Team B sends in the X-Alert-Key header. Read from the environment, never stored in the repo.
 # Set REQUIRE_AUTH=1 (as in Docker Compose) to fail closed if ALERT_KEY is missing.
-KEY = os.environ.get("ALERT_KEY") or None
+KEY = (os.environ.get("ALERT_KEY") or "").strip() or None
 # Separate secret for human operators approving/denying Tier 3 safe-state requests (separation of duties:
 # a compromised detector holding ALERT_KEY cannot self-approve a Tier 3 plant stop).
-OPERATOR_KEY = os.environ.get("OPERATOR_KEY") or None
+OPERATOR_KEY = (os.environ.get("OPERATOR_KEY") or "").strip() or None
 # Optional read-only key (auto-generated into /certs/viewer.token in Docker) for GET /approvals only.
 VIEWER_KEY = _load_viewer_key()
 MAX_BODY_BYTES = 16_384
@@ -74,15 +75,45 @@ def _key_matches(actual, expected):
     return bool(actual and expected) and hmac.compare_digest(actual.encode(), expected.encode())
 
 
+class _DuplicateKeyError(ValueError):
+    pass
+
+
+def _reject_dup_keys(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise _DuplicateKeyError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _sec_headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
+
+
 def verify_startup_security():
     """Enforce optional expected policy hash and fail-closed auth flag at startup."""
     expected = os.environ.get("EXPECTED_POLICY_SHA256")
     if expected and not hmac.compare_digest(expected.strip().lower(), POLICY_SHA256.lower()):
         raise RuntimeError(f"policy sha256 mismatch: expected {expected[:12]}..., got {POLICY_SHA256[:12]}...")
-    if os.environ.get("REQUIRE_AUTH") == "1" and not KEY:
+    if KEY is not None and not KEY.strip():
+        raise RuntimeError("ALERT_KEY cannot be blank or whitespace-only")
+    if OPERATOR_KEY is not None and not OPERATOR_KEY.strip():
+        raise RuntimeError("OPERATOR_KEY cannot be blank or whitespace-only")
+    if VIEWER_KEY is not None and not VIEWER_KEY.strip():
+        raise RuntimeError("VIEWER_KEY cannot be blank or whitespace-only")
+    if os.environ.get("REQUIRE_AUTH") == "1" and not (KEY and KEY.strip()):
         raise RuntimeError("REQUIRE_AUTH=1 is set but ALERT_KEY is missing")
     if KEY and OPERATOR_KEY and hmac.compare_digest(KEY.encode(), OPERATOR_KEY.encode()):
         raise RuntimeError("OPERATOR_KEY must be distinct from ALERT_KEY (separation of duties)")
+    if VIEWER_KEY and KEY and hmac.compare_digest(VIEWER_KEY.encode(), KEY.encode()):
+        raise RuntimeError("VIEWER_KEY must be distinct from ALERT_KEY (separation of duties)")
+    if VIEWER_KEY and OPERATOR_KEY and hmac.compare_digest(VIEWER_KEY.encode(), OPERATOR_KEY.encode()):
+        raise RuntimeError("VIEWER_KEY must be distinct from OPERATOR_KEY (separation of duties)")
 
 
 @asynccontextmanager
@@ -136,7 +167,7 @@ def _log_rejection(request, alert, reason, **extra):
 def _reject(request, alert, status, reason, **extra):
     """Return an error JSONResponse and log the rejection, capping disk writes during floods."""
     _log_rejection(request, alert, reason, **extra)
-    return JSONResponse({"detail": reason}, status_code=status)
+    return _sec_headers(JSONResponse({"detail": reason}, status_code=status))
 
 
 def _log_expired(expired_rows):
@@ -192,7 +223,14 @@ async def stamp_arrival(request: Request, call_next):
                 return _reject(request, {}, 413, "request body too large")
             chunks.append(chunk)
         request._body = b"".join(chunks)
-    return await call_next(request)
+        if request._body:
+            try:
+                json.loads(request._body.decode("utf-8"), object_pairs_hook=_reject_dup_keys)
+            except _DuplicateKeyError as exc:
+                return _reject(request, {}, 422, str(exc))
+            except (UnicodeDecodeError, ValueError, RecursionError):
+                pass  # non-duplicate parse errors fall through to FastAPI's validation handler
+    return _sec_headers(await call_next(request))
 
 
 @app.exception_handler(RequestValidationError)

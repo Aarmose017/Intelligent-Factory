@@ -20,8 +20,13 @@ def main(path="schema/sample_alert.json"):
     url = os.environ.get("ALERT_URL", URL)
     ctx = tls_context()
     headers = {"X-Alert-Key": key} if key else None
-    r = httpx.post(url, json=alert, headers=headers, verify=ctx) if ctx is not None else httpx.post(url, json=alert, headers=headers)
-    print(r.status_code, r.json())
+    r = (httpx.post(url, json=alert, headers=headers, verify=ctx, timeout=5)
+         if ctx is not None else httpx.post(url, json=alert, headers=headers, timeout=5))
+    try:
+        body = r.json()
+    except ValueError:
+        body = r.text
+    print(r.status_code, body)
 
 
 if __name__ == "__main__":

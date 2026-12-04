@@ -14,6 +14,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --chown=appuser:appuser actions/ actions/
+COPY --chown=appuser:appuser collector/ collector/
 COPY --chown=appuser:appuser engine/ engine/
 COPY --chown=appuser:appuser ot/ ot/
 COPY --chown=appuser:appuser policy/ policy/
@@ -25,7 +26,7 @@ COPY --chown=appuser:appuser stub/ stub/
 COPY --chown=appuser:appuser ui/ ui/
 COPY --chown=appuser:appuser docs/ docs/
 
-RUN mkdir -p /app/logs /certs /certs/receiver /certs/watchdog /certs/dashboard \
-    && chown -R appuser:appuser /app/logs /certs
+RUN mkdir -p /app/logs /app/worm /certs /certs/receiver /certs/collector /certs/watchdog /certs/dashboard \
+    && chown -R appuser:appuser /app/logs /app/worm /certs
 
 USER 10001

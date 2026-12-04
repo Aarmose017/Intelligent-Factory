@@ -34,7 +34,7 @@ def replay(folder):
                 continue
             body = json.loads(path.read_text(encoding="utf-8"))
             alert = Alert.model_validate(body).model_dump()
-        except (OSError, ValueError) as e:  # bad JSON, bad encoding and ValidationError are all ValueError
+        except (OSError, ValueError, RecursionError) as e:  # bad JSON, bad encoding, deep nesting, ValidationError
             fields = sorted({".".join(map(str, err["loc"])) or "body" for err in e.errors()}) \
                 if isinstance(e, ValidationError) else []
             log.write(body if isinstance(body, dict) else {}, None, log.now(), event="rejected",

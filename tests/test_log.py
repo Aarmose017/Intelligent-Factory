@@ -270,8 +270,8 @@ def test_stub_sends_the_key_when_one_is_set(client, monkeypatch, capsys):
 
     monkeypatch.setattr(main, "KEY", "s3cret")
     monkeypatch.setenv("ALERT_KEY", "s3cret")
-    monkeypatch.setattr(httpx, "post", lambda url, json, headers=None: client.post("/alert", json=json,
-                                                                                   headers=headers))
+    monkeypatch.setattr(httpx, "post", lambda url, json, headers=None, **kw: client.post("/alert", json=json,
+                                                                                         headers=headers))
     send_alert.main(str(pathlib.Path(__file__).resolve().parent.parent / "schema" / "sample_alert.json"))
     assert capsys.readouterr().out.startswith("200")
 
@@ -311,7 +311,7 @@ def test_stub_sends_the_sample_alert_and_it_is_logged(client, log_file, monkeypa
     import httpx
     from stub import send_alert
 
-    monkeypatch.setattr(httpx, "post", lambda url, json, headers=None: client.post("/alert", json=json))
+    monkeypatch.setattr(httpx, "post", lambda url, json, headers=None, **kw: client.post("/alert", json=json))
     send_alert.main(str(pathlib.Path(__file__).resolve().parent.parent / "schema" / "sample_alert.json"))
     assert "200" in capsys.readouterr().out
     entry = read_lines(log_file)[0]

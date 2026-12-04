@@ -374,4 +374,53 @@ def test_modbus_pipelining_fragmentation_and_safe_state_off_guard():
             assert plc.control.stopped_at is not None
 
 
+def test_modbus_idle_reconnect_and_all_256_function_codes():
+    import time
+    from ot.modbus import FC_READ_COILS, FC_READ_HOLDING_REGISTERS, FC_WRITE_SINGLE_COIL, FC_WRITE_SINGLE_REGISTER, ModbusTCPServer
+
+    env, nodes = build(seed=0, topology="single")
+    plc = VirtualPLC(env, nodes, host="127.0.0.1", port=0)
+    plc.server.stop()
+    plc.server = ModbusTCPServer(plc, host="127.0.0.1", port=0, socket_timeout=0.2, frame_timeout=0.2)
+    with plc:
+        with ModbusTCPClient(plc.host, plc.port, timeout=1.0) as c:
+            assert c.read_holding_registers(REG_TOPOLOGY, 1) == [1]
+            time.sleep(0.35)  # server closes idle socket; client must reconnect cleanly once
+            assert c.read_holding_registers(REG_TOPOLOGY, 1) == [1]
+
+            # Generation-based fuzzing across all 256 possible Modbus function codes (0x00..0xFF).
+            supported = {FC_READ_COILS, FC_READ_HOLDING_REGISTERS, FC_WRITE_SINGLE_COIL, FC_WRITE_SINGLE_REGISTER}
+            for fc in range(256):
+                if fc in supported:
+                    continue
+                with pytest.raises(ModbusExceptionResponse) as exc:
+                    c._transact(bytes([fc, 0x00, 0x00, 0x00, 0x01]))
+                assert exc.value.exception_code == EXC_ILLEGAL_FUNCTION
+
+
+def test_modbus_evicts_silent_squatters_under_slot_exhaustion_dos():
+    import socket
+    import time
+
+    env, nodes = build(seed=0, topology="single")
+    plc = VirtualPLC(env, nodes, host="127.0.0.1", port=0)
+    squatters = []
+    with plc:
+        try:
+            for _ in range(32):
+                squatters.append(socket.create_connection((plc.host, plc.port), timeout=1.0))
+            time.sleep(0.08)
+            with ModbusTCPClient(plc.host, plc.port, timeout=1.5) as legit:
+                assert legit.read_holding_registers(REG_TOPOLOGY, 1) == [1]
+                legit.write_single_coil(COIL_ISOLATE_M1, True)
+            assert plc.stats()["evicted_idle"] >= 1
+        finally:
+            for s in squatters:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+
+
 

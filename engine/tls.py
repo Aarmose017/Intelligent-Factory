@@ -12,6 +12,7 @@ def tls_context(ca=None, cert=None, key=None):
     if not (ca or (cert and key)):
         return None
     ctx = ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     if cert and key:
         ctx.load_cert_chain(certfile=cert, keyfile=key)
     return ctx

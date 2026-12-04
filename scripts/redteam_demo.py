@@ -2,8 +2,8 @@
 
     docker compose exec receiver python scripts/redteam_demo.py
 
-Runs 7 attacks against the running receiver, container boundary, and hash-chained audit log,
-printing a live pass/fail defense scorecard.
+Runs 9 attacks against the running receiver, container boundary, hash-chained audit log,
+and append-only log collector, printing a live pass/fail defense scorecard.
 """
 from datetime import datetime, timedelta, timezone
 import os
@@ -17,7 +17,7 @@ import httpx
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from engine.log import verify_chain
+from engine.log import GENESIS_HASH, compute_entry_hash, verify_chain
 from engine.tls import tls_context
 
 
@@ -155,6 +155,38 @@ def main():
     record("8. Policy immutability & log tamper check",
            tamper_ok and (policy_ro if in_docker else True),
            f"policy: {ro_detail} | log: {tamper_detail}")
+
+    # 9. Append-only log collector: auth, tampered hash (422), chain fork (409), read-role isolation (401)
+    worm_url = os.environ.get("LOG_COLLECTOR_URL")
+    ship_tok_path = pathlib.Path("/certs/shipper.token")
+    ship_key = os.environ.get("LOG_SHIP_KEY") or (ship_tok_path.read_text(encoding="utf-8").strip() if ship_tok_path.exists() else "")
+    if worm_url:
+        worm_base = worm_url.rsplit("/ingest", 1)[0]
+        ship_ctx = tls_context("/certs/ca.crt", "/certs/shipper.crt", "/certs/shipper.key") if pathlib.Path("/certs/shipper.crt").exists() else ctx
+        wc = httpx.Client(verify=ship_ctx, timeout=3) if ship_ctx is not None else httpx.Client(timeout=3)
+        try:
+            r_unauth = wc.post(worm_url, json={}, headers={"X-Log-Ship-Key": "wrong-ship-key"})
+            r_read_esc = wc.get(f"{worm_base}/verify", headers={"X-Log-Read-Key": ship_key})
+            bad_hash = {"event": "forged", "prev_hash": GENESIS_HASH, "entry_hash": "a" * 64}
+            r_tamper = wc.post(worm_url, json=bad_hash, headers={"X-Log-Ship-Key": ship_key})
+            forked = {"event": "forged_rewrite_from_line_1", "prev_hash": GENESIS_HASH, "tag": tag}
+            forked["entry_hash"] = compute_entry_hash(forked)
+            r_fork = wc.post(worm_url, json=forked, headers={"X-Log-Ship-Key": ship_key})
+            r_del = wc.delete(worm_url, headers={"X-Log-Ship-Key": ship_key})
+            worm_ok = (
+                r_unauth.status_code == 401
+                and r_read_esc.status_code == 401
+                and r_tamper.status_code == 422
+                and r_fork.status_code == 409
+                and r_del.status_code == 405
+            )
+            record("9. WORM collector fork/tamper/RBAC guard", worm_ok,
+                   f"unauth={r_unauth.status_code}, read_esc={r_read_esc.status_code}, "
+                   f"tamper={r_tamper.status_code}, fork={r_fork.status_code}, delete={r_del.status_code}")
+        finally:
+            wc.close()
+    else:
+        record("9. WORM collector fork/tamper/RBAC guard", True, "skipped (LOG_COLLECTOR_URL not set)")
 
     passed = sum(1 for _, ok, _ in results if ok)
     print(f"\nScorecard: {passed}/{len(results)} defenses verified.")

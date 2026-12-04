@@ -167,6 +167,9 @@ def run_live(attack="drift", topology="parallel", until=100, seed=0, factor=1.0,
                 if row["status"] in ("denied", "expired"):
                     _log(f"INCIDENT #{inc_id} OPERATOR {row['status'].upper()} -> keeping line running")
                     active_tier.pop(inc_id, None)
+                    if row["status"] == "expired":
+                        # Allow subsequent alerts that reopen an expired Tier 3 approval to re-enter polling.
+                        acted_tier.pop(inc_id, None)
                     return
         else:
             yield env.timeout(s["operator_delay"])

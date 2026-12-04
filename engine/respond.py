@@ -16,10 +16,16 @@ class Responder:
         self.policy_sha256 = policy_sha256
         self.store = store
         self.composite_rules = load_composite_rules() if composite_rules is None else list(composite_rules)
-        initial = store.load_incidents() if store is not None else None
+        initial = store.load_incidents(limit=max_history) if store is not None else None
         on_save = store.save_incident if store is not None else None
+        on_prune = store.prune_incidents if (store is not None and max_history is not None) else None
+        protected = (
+            set(control.machines) if control is not None
+            else (set(settings["allowed_subsystems"]) if settings.get("allowed_subsystems") else None)
+        )
         self.incidents = Incidents(settings["correlation_window"], line=control is not None,
-                                   initial=initial, on_save=on_save, max_history=max_history)
+                                   initial=initial, on_save=on_save, max_history=max_history,
+                                   protected_subsystems=protected, on_prune=on_prune)
         # Per-tier disruptive timestamps so a Tier 2 flood can never starve Tier 3 emergency safe state;
         # reloaded from SQLite when store is attached so restarts cannot reset the rate-limit budget.
         self.disruptive = {
@@ -46,6 +52,8 @@ class Responder:
             inc["qualified_alerts"] = inc.get("qualified_alerts", 0) + 1
             if inc.get("first_qualified_at") is None:
                 inc["first_qualified_at"] = now
+            if self.store is not None:
+                self.store.save_incident(inc)
         elif "qualified_alerts" not in inc:
             inc["qualified_alerts"] = 0
             inc["first_qualified_at"] = None
